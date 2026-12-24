@@ -210,6 +210,71 @@
         osc.stop(t + 0.03);
       }
 
+      playHornUnlockChime() {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        [784.0, 987.77, 1174.66, 1567.98].forEach((freq, idx) => {
+          const start = t + idx * 0.075;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, start);
+          g.gain.setValueAtTime(0.13, start);
+          g.gain.exponentialRampToValueAtTime(0.001, start + 0.26);
+          osc.connect(g).connect(this.ctx.destination);
+          osc.start(start);
+          osc.stop(start + 0.28);
+        });
+      }
+
+      playHornHonk(isXmas = false, stretchingOut = true) {
+        this.unlock();
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+
+        // Playful arcade double-honk ("HONK-HONK!")
+        const chord = isXmas ? [523.25, 659.25] : [440.0, 554.37];
+        [0, 0.145].forEach((delay, hIdx) => {
+          const start = t + delay;
+          const dur = hIdx === 0 ? 0.105 : 0.18;
+          chord.forEach((freq) => {
+            const osc = this.ctx.createOscillator();
+            const lp = this.ctx.createBiquadFilter();
+            const g = this.ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(freq * 0.98, start);
+            osc.frequency.linearRampToValueAtTime(freq, start + 0.02);
+            lp.type = 'lowpass';
+            lp.frequency.setValueAtTime(1450, start);
+            lp.Q.value = 2.4;
+            g.gain.setValueAtTime(0.001, start);
+            g.gain.linearRampToValueAtTime(0.12, start + 0.014);
+            g.gain.setValueAtTime(0.11, start + dur - 0.03);
+            g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+            osc.connect(lp).connect(g).connect(this.ctx.destination);
+            osc.start(start);
+            osc.stop(start + dur + 0.01);
+          });
+        });
+
+        if (isXmas) {
+          this.playSleighJingle();
+        }
+
+        // Elastic rubbery stretch/shrink boing
+        const boing = this.ctx.createOscillator();
+        const bg = this.ctx.createGain();
+        boing.type = 'sine';
+        const bStart = t + 0.08;
+        boing.frequency.setValueAtTime(stretchingOut ? 220 : 540, bStart);
+        boing.frequency.exponentialRampToValueAtTime(stretchingOut ? 580 : 210, bStart + 0.24);
+        bg.gain.setValueAtTime(0.14, bStart);
+        bg.gain.exponentialRampToValueAtTime(0.001, bStart + 0.26);
+        boing.connect(bg).connect(this.ctx.destination);
+        boing.start(bStart);
+        boing.stop(bStart + 0.27);
+      }
+
       playCoinStart() {
         this.unlock();
         if (!this.ctx || this.muted) return;
@@ -1954,7 +2019,7 @@
         xmasSackSubgroup.add(tassel);
       });
 
-      return { carriage, basketGroup, springMesh, chuteMat, farmBasketSubgroup, xmasSackSubgroup };
+      return { carriage, sliderBlock, basketGroup, springMesh, chuteMat, farmBasketSubgroup, xmasSackSubgroup };
     }
 
     const nestVisual = buildWovenStrawNest();
@@ -2098,19 +2163,54 @@
       steeringWheelRotor.add(spoke);
     });
 
-    // Center Chrome Hub & Horn Cap
-    const wheelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.29, 0.14, 24), chromeMat);
-    wheelHub.rotation.x = Math.PI / 2;
-    steeringWheelRotor.add(wheelHub);
-
-    const hornCap = new THREE.Mesh(new THREE.SphereGeometry(0.18, 18, 12), yellowTrimMat);
-    hornCap.scale.set(1, 1, 0.45);
-    hornCap.position.z = 0.06;
-    steeringWheelRotor.add(hornCap);
-
-    // 2. Right Illuminated Arcade START Push-Button & 25¢ Coin Slot (Raycast clickable!)
     const interactiveMeshes = [];
     const hitPadMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+
+    // Center Chrome Hub & Glowing Horn Cap ("Honk to Stretch" unlocks after 2nd round!)
+    const wheelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.29, 0.14, 24), chromeMat);
+    wheelHub.rotation.x = Math.PI / 2;
+    wheelHub.userData.action = 'horn';
+    steeringWheelRotor.add(wheelHub);
+    interactiveMeshes.push(wheelHub);
+
+    const hornCapMat = new THREE.MeshStandardMaterial({
+      color: 0xf5bf2b,
+      emissive: 0x000000,
+      emissiveIntensity: 0.0,
+      roughness: 0.24,
+      metalness: 0.16
+    });
+    const hornCap = new THREE.Mesh(new THREE.SphereGeometry(0.19, 18, 14), hornCapMat);
+    hornCap.scale.set(1, 1, 0.48);
+    hornCap.position.z = 0.065;
+    hornCap.userData.action = 'horn';
+    steeringWheelRotor.add(hornCap);
+    interactiveMeshes.push(hornCap);
+
+    // Subtle pulsing gold halo ring & local point light when horn cheat unlocks
+    const hornHaloMat = new THREE.MeshStandardMaterial({
+      color: 0xfff08a,
+      emissive: 0xffc424,
+      emissiveIntensity: 1.6,
+      roughness: 0.2
+    });
+    const hornHaloRing = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.026, 10, 28), hornHaloMat);
+    hornHaloRing.position.z = 0.055;
+    hornHaloRing.visible = false;
+    steeringWheelRotor.add(hornHaloRing);
+
+    const hornGlowLight = new THREE.PointLight(0xffcf33, 0.0, 3.6, 2.0);
+    hornGlowLight.position.set(0, 0, 0.34);
+    steeringWheelRotor.add(hornGlowLight);
+
+    // Generous touch/click target on center horn hub
+    const hornHitPad = new THREE.Mesh(new THREE.SphereGeometry(0.52, 14, 12), hitPadMat);
+    hornHitPad.position.z = 0.10;
+    hornHitPad.userData.action = 'horn';
+    steeringWheelRotor.add(hornHitPad);
+    interactiveMeshes.push(hornHitPad);
+
+    // 2. Right Illuminated Arcade START Push-Button & 25¢ Coin Slot (Raycast clickable!)
 
     const startBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.62, 0.16, 24), darkMetalMat);
     startBezel.position.set(3.35, 0.55, 0.15);
@@ -2398,12 +2498,26 @@
     let hasCluckedThisEgg = false;
     let burstRemaining = 0;
 
-    // Nest state
+    // Nest state & "Honk to Stretch" 100%-wide basket cheat (unlocks after 2nd completed round)
+    const WIDE_BASKET_MAX_SCALE = 4.52; // Stretches catcher cleanly across 100% of [-6.0, +6.0] playfield
+    const SESSION_ROUNDS_KEY = 'agy_arcade_session_rounds_v1';
     let nestX = 0;
     let nestVel = 0;
+    let virtualWheelX = 0;
     let nestSpringY = 0;
     let nestSpringVel = 0;
     let nestSensorGlow = 0;
+    let completedRounds = (() => {
+      try {
+        const v = parseInt(sessionStorage.getItem(SESSION_ROUNDS_KEY) || '0', 10);
+        return Number.isFinite(v) && v >= 0 ? v : 0;
+      } catch (_) {
+        return 0;
+      }
+    })();
+    let wideBasketActive = false;
+    let wideBlend = 0; // 0 (normal) -> 1 (100% full playfield width)
+    let hornDepress = 0;
 
     // Input state
     let inputMode = 'keyboard'; // 'pointer' | 'keyboard'
@@ -2573,13 +2687,30 @@
     function finishRound() {
       gameState = 'ROUND_OVER';
       idleWaitTime = 0;
+      completedRounds++;
+      try {
+        sessionStorage.setItem(SESSION_ROUNDS_KEY, String(completedRounds));
+      } catch (_) {}
       audio.updateMotor(false, 0);
 
       if (newRecordThisRound && score > 0) {
         saveBestScore(currentTheme, highScore);
         recordBlinkTimer = 2.4;
         audio.playHighScoreFanfare();
+        if (completedRounds === 2) {
+          setTimeout(() => audio.playHornUnlockChime(), 620);
+        }
+      } else if (completedRounds === 2) {
+        audio.playHornUnlockChime();
       }
+    }
+
+    function toggleWideBasketCheat() {
+      if (completedRounds < 2) return;
+      wideBasketActive = !wideBasketActive;
+      hornDepress = 1.0;
+      nestSpringVel = -3.0;
+      audio.playHornHonk(currentTheme === 'xmas', wideBasketActive);
     }
 
     function toggleMute() {
@@ -2616,12 +2747,13 @@
     window.addEventListener('pointermove', (e) => {
       updatePointerFromClient(e.clientX, e.clientY);
 
-      // Update cursor when hovering 3D START button, Coin Mech, Theme switch, or SFX switch
+      // Update cursor when hovering 3D START button, Coin Mech, Theme switch, SFX switch, or Unlocked Horn
       const hits = raycaster.intersectObjects(interactiveMeshes, false);
       let actionable = false;
       if (hits.length > 0) {
         const act = hits[0].object.userData.action;
         if (act === 'mute' || act === 'theme') actionable = true;
+        if (act === 'horn' && completedRounds >= 2) actionable = true;
         if (act === 'start' && (gameState === 'ATTRACT' || gameState === 'ROUND_OVER')) actionable = true;
       }
       renderer.domElement.style.cursor = actionable ? 'pointer' : 'default';
@@ -2633,11 +2765,15 @@
       audio.unlock();
       updatePointerFromClient(e.clientX, e.clientY);
 
-      // Check 3D Control Deck Buttons (START, Coin Mech, FARM/XMAS switch, SFX switch)
+      // Check 3D Control Deck Buttons (START, Coin Mech, FARM/XMAS switch, SFX switch, Horn Cap)
       raycaster.setFromCamera(pointerNDC, camera);
       const hits = raycaster.intersectObjects(interactiveMeshes, false);
       if (hits.length > 0) {
         const action = hits[0].object.userData.action;
+        if (action === 'horn' && completedRounds >= 2) {
+          toggleWideBasketCheat();
+          return;
+        }
         if (action === 'start' && (gameState === 'ATTRACT' || gameState === 'ROUND_OVER')) {
           startNewRound();
           return;
@@ -2655,6 +2791,11 @@
 
     window.addEventListener('keydown', (e) => {
       audio.unlock();
+
+      if (e.code === 'KeyH' && completedRounds >= 2) {
+        toggleWideBasketCheat();
+        return;
+      }
 
       if (e.code === 'KeyM') {
         toggleMute();
@@ -2891,18 +3032,27 @@
     }
 
     function stepPhysics(dt, nowMs) {
+      // Smoothly animate 100%-wide basket stretch factor
+      const targetBlend = wideBasketActive ? 1.0 : 0.0;
+      wideBlend = THREE.MathUtils.lerp(wideBlend, targetBlend, Math.min(1, dt * 10.5));
+      const basketScaleX = THREE.MathUtils.lerp(1.0, WIDE_BASKET_MAX_SCALE, wideBlend);
+      const effLimitX = THREE.MathUtils.lerp(NEST_LIMIT_X, 0.06, wideBlend);
+
       const subDt = dt / SUBSTEPS;
 
       for (let step = 0; step < SUBSTEPS; step++) {
-        // 1. Nest Mechanical Cable Inertia Integration
+        // 1. Nest Mechanical Cable Inertia Integration (plus virtual wheel tracking when 100% wide)
         let desiredVel = 0;
+        let wheelDesiredVel = 0;
         if (gameState === 'PLAYING' || gameState === 'GRACE' || gameState === 'ATTRACT') {
           if (inputMode === 'pointer') {
-            const err = pointerTargetX - nestX;
-            desiredVel = THREE.MathUtils.clamp(err * 19.5, -NEST_MAX_SPEED, NEST_MAX_SPEED);
+            const clampedTarget = THREE.MathUtils.clamp(pointerTargetX, -effLimitX, effLimitX);
+            desiredVel = THREE.MathUtils.clamp((clampedTarget - nestX) * 19.5, -NEST_MAX_SPEED, NEST_MAX_SPEED);
+            wheelDesiredVel = THREE.MathUtils.clamp((pointerTargetX - virtualWheelX) * 19.5, -NEST_MAX_SPEED, NEST_MAX_SPEED);
           } else {
             const dir = (keysDown.right ? 1 : 0) - (keysDown.left ? 1 : 0);
             desiredVel = dir * NEST_MAX_SPEED;
+            wheelDesiredVel = desiredVel;
           }
         }
 
@@ -2912,13 +3062,15 @@
         else nestVel += Math.sign(diff) * maxDelta;
 
         nestX += nestVel * subDt;
-        if (nestX < -NEST_LIMIT_X) {
-          nestX = -NEST_LIMIT_X;
+        if (nestX < -effLimitX) {
+          nestX = -effLimitX;
           if (nestVel < 0) nestVel = 0;
-        } else if (nestX > NEST_LIMIT_X) {
-          nestX = NEST_LIMIT_X;
+        } else if (nestX > effLimitX) {
+          nestX = effLimitX;
           if (nestVel > 0) nestVel = 0;
         }
+
+        virtualWheelX = THREE.MathUtils.clamp(virtualWheelX + wheelDesiredVel * subDt, -NEST_LIMIT_X, NEST_LIMIT_X);
 
         // Nest spring harmonic bounce
         const springForce = -210 * nestSpringY - 20 * nestSpringVel;
@@ -3025,69 +3177,77 @@
             }
           }
 
-          // 2D. Woven Straw Nest Physical Rims, Side Walls & Optical Drop-Chute
+          // 2D. Woven Straw Nest / Santa Sack Physical Rims, Side Walls & Optical Drop-Chute
           if (egg.y < curNestY + 0.82 && egg.y > curNestY - 1.02) {
-            // Left & Right circular straw rims
-            [-1, 1].forEach((side) => {
-              const rx = nestX + side * NEST_RIM_OFFSET_X;
-              const ry = curNestY + NEST_RIM_OFFSET_Y;
-              const dx = egg.x - rx;
-              const dy = egg.y - ry;
-              const distSq = dx * dx + dy * dy;
-              const minDist = EGG_RADIUS + NEST_RIM_RADIUS;
-              if (distSq < minDist * minDist && distSq > 1e-9) {
-                const dist = Math.sqrt(distSq);
-                const nx = dx / dist;
-                const ny = dy / dist;
-                egg.x = rx + nx * minDist;
-                egg.y = ry + ny * minDist;
+            const effRimOffsetX =
+              wideBlend > 0.75 ? FIELD_HALF_W + 0.16 : NEST_RIM_OFFSET_X * basketScaleX;
+            const effBottomWallX =
+              wideBlend > 0.75 ? FIELD_HALF_W + 0.10 : 0.76 * basketScaleX;
+            const effCatchHalfW =
+              wideBlend > 0.75 ? FIELD_HALF_W : effRimOffsetX - 0.14;
 
-                const rvx = egg.vx - nestVel;
-                const rvy = egg.vy - nestSpringVel;
-                const vn = rvx * nx + rvy * ny;
-                if (vn < 0) {
-                  // Softer straw damping on inner slope so inner-lip hits funnel naturally inward!
-                  const isInnerHit = side * nx < 0;
-                  const rimRest = isInnerHit ? 0.24 : 0.44;
-                  egg.vx -= (1 + rimRest) * vn * nx;
-                  egg.vy -= (1 + rimRest) * vn * ny;
-                  egg.vx += nestVel * 0.16;
-                  egg.omega += (rvx * ny - rvy * nx) * 0.8;
+            // Left & Right circular rims (shifted outside walls at 100% width so zero wall-hugging items bounce out!)
+            if (wideBlend <= 0.75) {
+              [-1, 1].forEach((side) => {
+                const rx = nestX + side * effRimOffsetX;
+                const ry = curNestY + NEST_RIM_OFFSET_Y;
+                const dx = egg.x - rx;
+                const dy = egg.y - ry;
+                const distSq = dx * dx + dy * dy;
+                const minDist = EGG_RADIUS + NEST_RIM_RADIUS;
+                if (distSq < minDist * minDist && distSq > 1e-9) {
+                  const dist = Math.sqrt(distSq);
+                  const nx = dx / dist;
+                  const ny = dy / dist;
+                  egg.x = rx + nx * minDist;
+                  egg.y = ry + ny * minDist;
 
-                  if (-vn > 1.1 && nowMs - egg.lastSfxTime > 55) {
-                    audio.playRimBonk(-vn);
-                    egg.lastSfxTime = nowMs;
+                  const rvx = egg.vx - nestVel;
+                  const rvy = egg.vy - nestSpringVel;
+                  const vn = rvx * nx + rvy * ny;
+                  if (vn < 0) {
+                    const isInnerHit = side * nx < 0;
+                    const rimRest = isInnerHit ? 0.24 : 0.44;
+                    egg.vx -= (1 + rimRest) * vn * nx;
+                    egg.vy -= (1 + rimRest) * vn * ny;
+                    egg.vx += nestVel * 0.16;
+                    egg.omega += (rvx * ny - rvy * nx) * 0.8;
+
+                    if (-vn > 1.1 && nowMs - egg.lastSfxTime > 55) {
+                      audio.playRimBonk(-vn);
+                      egg.lastSfxTime = nowMs;
+                    }
                   }
                 }
-              }
-            });
+              });
 
-            // Left & Right outer tapered basket walls (prevent sideways clipping)
-            collideCircleWithSegment(
-              egg,
-              nestX - NEST_RIM_OFFSET_X,
-              curNestY + NEST_RIM_OFFSET_Y,
-              nestX - 0.76,
-              curNestY - 0.68,
-              0.05,
-              0.30,
-              nestVel
-            );
-            collideCircleWithSegment(
-              egg,
-              nestX + NEST_RIM_OFFSET_X,
-              curNestY + NEST_RIM_OFFSET_Y,
-              nestX + 0.76,
-              curNestY - 0.68,
-              0.05,
-              0.30,
-              nestVel
-            );
+              // Left & Right outer tapered basket walls (prevent sideways clipping)
+              collideCircleWithSegment(
+                egg,
+                nestX - effRimOffsetX,
+                curNestY + NEST_RIM_OFFSET_Y,
+                nestX - effBottomWallX,
+                curNestY - 0.68,
+                0.05,
+                0.30,
+                nestVel
+              );
+              collideCircleWithSegment(
+                egg,
+                nestX + effRimOffsetX,
+                curNestY + NEST_RIM_OFFSET_Y,
+                nestX + effBottomWallX,
+                curNestY - 0.68,
+                0.05,
+                0.30,
+                nestVel
+              );
+            }
 
-            // Optical Drop-Chute Catch Sensor inside the woven bowl!
+            // Optical Drop-Chute Catch Sensor inside the bowl!
             if (
               (gameState === 'PLAYING' || gameState === 'GRACE') &&
-              Math.abs(egg.x - nestX) < NEST_RIM_OFFSET_X - 0.14 &&
+              Math.abs(egg.x - nestX) < effCatchHalfW &&
               egg.y <= curNestY - 0.03 &&
               egg.y >= curNestY - 0.68
             ) {
@@ -3105,7 +3265,7 @@
               nestSpringVel = -3.6;
               nestSensorGlow = 1.0;
               audio.playCatch(currentTheme === 'xmas');
-              spawnCatchPopup(nestX, curNestY);
+              spawnCatchPopup(egg.x, curNestY);
               continue;
             }
           }
@@ -3175,7 +3335,8 @@
         if (egg.state === 'caught') {
           egg.drainTimer -= dt;
           const p = Math.max(0, egg.drainTimer / 0.18);
-          egg.x = THREE.MathUtils.lerp(nestX, egg.x, p);
+          const drainTargetX = wideBlend > 0.35 ? egg.x * 0.92 : nestX;
+          egg.x = THREE.MathUtils.lerp(drainTargetX, egg.x, p);
           egg.y = NEST_BASE_Y + nestSpringY - 0.10 - (1 - p) * 0.42;
           egg.mesh.scale.setScalar(0.45 + 0.55 * p);
           if (egg.drainTimer <= 0) {
@@ -3204,18 +3365,21 @@
         );
       }
 
-      // 5. Sync Nest & 3D Rotary Spinner Dial Transforms
+      // 5. Sync Nest (including 100%-wide stretch) & 3D Steering Wheel Transforms
       nestVisual.carriage.position.x = nestX;
       nestVisual.basketGroup.position.y = nestSpringY;
-      nestVisual.basketGroup.rotation.z = THREE.MathUtils.clamp(-nestVel * 0.008, -0.10, 0.10);
+      nestVisual.basketGroup.scale.x = basketScaleX;
+      nestVisual.sliderBlock.scale.x = 1 + (basketScaleX - 1) * 0.45;
+      nestVisual.basketGroup.rotation.z = THREE.MathUtils.clamp(-nestVel * 0.008 * (1 - wideBlend * 0.8), -0.10, 0.10);
       nestVisual.springMesh.scale.y = Math.max(0.55, 1 + nestSpringY * 1.4);
       nestVisual.springMesh.position.y = -0.62 + nestSpringY * 0.5;
 
       nestSensorGlow = Math.max(0, nestSensorGlow - dt * 4.5);
       nestVisual.chuteMat.emissiveIntensity = nestSensorGlow * 1.1;
 
-      // Turn 3D Arcade Steering Wheel on Control Deck proportional to Nest position
-      steeringWheelRotor.rotation.z = -(nestX / NEST_LIMIT_X) * 1.55;
+      // Turn 3D Arcade Steering Wheel on Control Deck
+      const wheelRefX = wideBlend > 0.15 ? virtualWheelX : nestX;
+      steeringWheelRotor.rotation.z = -(wheelRefX / NEST_LIMIT_X) * 1.55;
     }
 
     // =========================================================================
@@ -3327,6 +3491,47 @@
       if (startButtonDepress > 0) {
         startButtonDepress = Math.max(0, startButtonDepress - dt * 6.5);
         startButtonCap.position.y = 0.69 - Math.sin(startButtonDepress * Math.PI) * 0.10;
+      }
+
+      // --- Glowing Steering Wheel Horn Cap ("Honk to Stretch" unlocks after 2nd round!) ---
+      if (completedRounds >= 2) {
+        hornHaloRing.visible = true;
+        if (!wideBasketActive) {
+          // High-contrast rhythmic golden pulse + expanding halo ring inviting the player to honk!
+          const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * 6.2);
+          const brightPhase = pulse > 0.45;
+          hornCapMat.color.setHex(brightPhase ? 0xfff580 : 0x6e3d06);
+          hornCapMat.emissive.setHex(brightPhase ? 0xffb700 : 0x1f0e00);
+          hornCapMat.emissiveIntensity = brightPhase ? 2.35 : 0.08;
+          hornHaloMat.color.setHex(brightPhase ? 0xfff38a : 0x8a5208);
+          hornHaloMat.emissiveIntensity = 0.25 + pulse * 2.2;
+          hornGlowLight.intensity = brightPhase ? 2.8 : 0.15;
+          const breathe = 0.96 + pulse * 0.30;
+          hornCap.scale.set(breathe, breathe, 0.52);
+          hornHaloRing.scale.setScalar(0.95 + pulse * 0.42);
+        } else {
+          // Steady bright emerald-gold glow while 100%-wide mega-basket is active
+          hornCapMat.color.setHex(0x80ff9e);
+          hornCapMat.emissive.setHex(0x28e05c);
+          hornCapMat.emissiveIntensity = 1.65;
+          hornHaloMat.color.setHex(0xffe96b);
+          hornHaloMat.emissiveIntensity = 1.6;
+          hornGlowLight.intensity = 1.6;
+          hornCap.scale.set(1.12, 1.12, 0.50);
+          hornHaloRing.scale.setScalar(1.15);
+        }
+      } else {
+        hornHaloRing.visible = false;
+        hornCapMat.color.setHex(0xf5bf2b);
+        hornCapMat.emissive.setHex(0x000000);
+        hornCapMat.emissiveIntensity = 0.0;
+        hornGlowLight.intensity = 0.0;
+        hornCap.scale.set(1, 1, 0.48);
+      }
+
+      if (hornDepress > 0) {
+        hornDepress = Math.max(0, hornDepress - dt * 7.5);
+        hornCap.position.z = 0.065 - Math.sin(hornDepress * Math.PI) * 0.045;
       }
 
       // --- Smooth 3D Camera Depth Parallax ---
