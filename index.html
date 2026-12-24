@@ -2130,6 +2130,37 @@
     deckGroup.add(startButtonCap);
     interactiveMeshes.push(startButtonCap);
 
+    // Local green incandescent glow light for unmistakable arcade START blink
+    const startButtonLight = new THREE.PointLight(0x42ff6b, 0.0, 4.2, 2.0);
+    startButtonLight.position.set(3.35, 1.15, 0.18);
+    deckGroup.add(startButtonLight);
+
+    // 3D Floating Guide Arrow pointing down at START after 10s of waiting
+    const startGuideArrow = new THREE.Group();
+    startGuideArrow.position.set(3.35, 1.78, 0.15);
+    startGuideArrow.rotation.x = -0.36; // Counter-tilt deck so arrow points straight down in world space
+    startGuideArrow.visible = false;
+    deckGroup.add(startGuideArrow);
+
+    const arrowMat = new THREE.MeshStandardMaterial({
+      color: 0xffe659,
+      emissive: 0xffb81c,
+      emissiveIntensity: 0.95,
+      roughness: 0.25,
+      metalness: 0.18
+    });
+    const arrowShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.56, 14), arrowMat);
+    arrowShaft.position.y = 0.34;
+    arrowShaft.userData.action = 'start';
+    startGuideArrow.add(arrowShaft);
+
+    const arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.30, 0.48, 16), arrowMat);
+    arrowHead.rotation.z = Math.PI;
+    arrowHead.position.y = -0.10;
+    arrowHead.userData.action = 'start';
+    startGuideArrow.add(arrowHead);
+    interactiveMeshes.push(arrowShaft, arrowHead);
+
     // Chrome Coin Return Mech
     const coinPlate = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 1.15), chromeMat);
     coinPlate.position.set(4.95, 0.56, 0.15);
@@ -2504,10 +2535,13 @@
 
     // Start & Replay Actions (Triggered directly via 3D Cabinet START / Coin Slot or SPACE)
     let startButtonDepress = 0;
+    let idleWaitTime = 0;
 
     function startNewRound() {
       audio.playCoinStart();
       startButtonDepress = 1.0;
+      idleWaitTime = 0;
+      startGuideArrow.visible = false;
 
       while (activeEggs.length > 0) {
         const e = activeEggs.pop();
@@ -2538,6 +2572,7 @@
 
     function finishRound() {
       gameState = 'ROUND_OVER';
+      idleWaitTime = 0;
       audio.updateMotor(false, 0);
 
       if (newRecordThisRound && score > 0) {
@@ -3266,9 +3301,27 @@
       }
 
       if (gameState === 'ATTRACT' || gameState === 'ROUND_OVER') {
-        startButtonMat.emissiveIntensity = 0.45 + 0.65 * (0.5 + 0.5 * Math.sin(elapsedSec * 5.2));
+        // High-contrast arcade START button blink + local green glow halo
+        const blinkOn = Math.floor(elapsedSec * 2.2) % 2 === 0;
+        startButtonMat.color.setHex(blinkOn ? 0x6dff88 : 0x165924);
+        startButtonMat.emissive.setHex(blinkOn ? 0x32ff59 : 0x061d0b);
+        startButtonMat.emissiveIntensity = blinkOn ? 1.9 : 0.06;
+        startButtonLight.intensity = blinkOn ? 2.6 : 0.0;
+
+        // After 10 seconds without starting, show bouncing 3D arrow pointing down to START
+        idleWaitTime += dt;
+        if (idleWaitTime >= 10.0) {
+          startGuideArrow.visible = true;
+          startGuideArrow.position.y = 1.72 + Math.sin(elapsedSec * 5.2) * 0.18;
+        } else {
+          startGuideArrow.visible = false;
+        }
       } else {
-        startButtonMat.emissiveIntensity = 0.18;
+        startButtonMat.color.setHex(0x228b3b);
+        startButtonMat.emissive.setHex(0x166e2c);
+        startButtonMat.emissiveIntensity = 0.22;
+        startButtonLight.intensity = 0.0;
+        startGuideArrow.visible = false;
       }
 
       if (startButtonDepress > 0) {
