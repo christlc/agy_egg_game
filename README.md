@@ -13,7 +13,7 @@ A single-file 3D electromechanical carnival arcade machine built with **Three.js
 * **Dual-Theme 3D Cabinet**: Flip the physical 3D **`FARM / XMAS`** toggle switch on the control deck (or press `T`) anytime—even mid-round—to switch between **Santa's Drop** (Santa's sleigh, wrapped presents & golden jingle bells, red velvet toy sack) and **Egg Catcher** (mechanical hen, eggs, woven straw basket).
 * **60-Second Arcade Challenge**: Escalating drop cadence culminating in a final-20s frenzy, followed by an **in-flight grace finish** at `00`s so every item already trickling down the 11 staggered rows of brass pins can still be caught.
 * **Per-Theme High Scores**: Saved automatically in `localStorage` and displayed directly on the cabinet's 7-segment red LED `HIGH SCORE` counter.
-* **Pure Physical & Arcade SFX**: Synthesized entirely with Web Audio API (no background music)—sleigh-bell shakes, bell *"tings"*, gift *"tocks"*, hen clucks, brass pin ticks, catch chimes, and countdown buzzer.
+* **Web Audio Arcade Tunes & SFX**: Synthesized entirely with Web Audio API—cheerful holiday *"Jingle Bells"* (Christmas Mode) and retro carnival barnyard rag (Farm Mode) that speed up in the final 20s frenzy, plus sleigh-bell shakes, bell *"tings"*, gift *"tocks"*, hen clucks, brass pin ticks, catch chimes, and countdown buzzer.
 * **Desktop & Mobile Ready**: Single standalone `index.html` with zero build step and full touch support in portrait or landscape.
 
 ## Controls

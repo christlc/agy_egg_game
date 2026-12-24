@@ -126,15 +126,84 @@
     };
 
     // =========================================================================
-    // 2. PURE ELECTROMECHANICAL WEB AUDIO SYNTHESIZER (NO MUSIC)
+    // 2. WEB AUDIO ARCADE MUSIC & SOUND EFFECTS SYNTHESIZER
     // =========================================================================
+    const MIDI_TO_HZ = (m) => 440 * Math.pow(2, (m - 69) / 12);
+
+    function expandMelodyPairs(pairs) {
+      const steps = [];
+      for (const [midi, dur] of pairs) {
+        steps.push(midi > 0 ? { midi, dur } : null);
+        for (let k = 1; k < dur; k++) steps.push(null);
+      }
+      return steps;
+    }
+
+    // 16-bar cheerful arcade "Jingle Bells" (128 eighth-note steps, C major)
+    const XMAS_MELODY_STEPS = expandMelodyPairs([
+      // Bars 1–4: "Jingle bells, jingle bells, jingle all the way"
+      [64, 2], [64, 2], [64, 4],
+      [64, 2], [64, 2], [64, 4],
+      [64, 2], [67, 2], [60, 3], [62, 1],
+      [64, 6], [0, 2],
+      // Bars 5–8: "Oh what fun it is to ride in a one-horse open sleigh, hey!"
+      [65, 2], [65, 2], [65, 3], [65, 1],
+      [65, 2], [64, 2], [64, 2], [64, 1], [64, 1],
+      [64, 2], [62, 2], [62, 2], [64, 2],
+      [62, 4], [67, 3], [0, 1],
+      // Bars 9–12: Repeat phrase
+      [64, 2], [64, 2], [64, 4],
+      [64, 2], [64, 2], [64, 4],
+      [64, 2], [67, 2], [60, 3], [62, 1],
+      [64, 6], [0, 2],
+      // Bars 13–16: Resolution
+      [65, 2], [65, 2], [65, 3], [65, 1],
+      [65, 2], [64, 2], [64, 2], [64, 1], [64, 1],
+      [67, 2], [67, 2], [65, 2], [62, 2],
+      [60, 6], [0, 2]
+    ]);
+    const XMAS_BASS_BARS = [
+      [48, 43], [48, 43], [48, 43], [48, 43],
+      [41, 48], [48, 43], [50, 43], [43, 47],
+      [48, 43], [48, 43], [48, 43], [48, 43],
+      [41, 48], [48, 43], [43, 47], [48, 43]
+    ];
+    const XMAS_CHORD_BARS = [
+      [60, 64], [60, 64], [60, 64], [60, 64],
+      [60, 65], [60, 64], [62, 66], [59, 62],
+      [60, 64], [60, 64], [60, 64], [60, 64],
+      [60, 65], [60, 64], [59, 65], [60, 64]
+    ];
+
+    // 8-bar cheerful retro carnival barnyard rag (64 eighth-note steps, C major)
+    const FARM_MELODY_STEPS = expandMelodyPairs([
+      [60, 2], [64, 2], [67, 2], [72, 2],
+      [71, 2], [69, 2], [67, 2], [64, 2],
+      [65, 2], [69, 2], [72, 2], [69, 2],
+      [67, 2], [64, 2], [62, 3], [0, 1],
+      [64, 1], [67, 1], [72, 2], [71, 1], [69, 1], [67, 2],
+      [69, 2], [72, 2], [74, 2], [72, 2],
+      [71, 2], [67, 2], [65, 2], [62, 2],
+      [60, 2], [64, 2], [60, 3], [0, 1]
+    ]);
+    const FARM_BASS_BARS = [
+      [48, 43], [48, 43], [41, 48], [43, 47],
+      [48, 43], [41, 48], [43, 47], [48, 43]
+    ];
+    const FARM_CHORD_BARS = [
+      [60, 64], [60, 64], [60, 65], [59, 62],
+      [60, 64], [60, 65], [59, 65], [60, 64]
+    ];
+
     class ArcadeAudio {
       constructor() {
         this.ctx = null;
         this.muted = false;
-        this.motorGain = null;
-        this.motorOsc = null;
-        this.motorFilter = null;
+        this.musicGain = null;
+        this.musicRunning = false;
+        this.musicTheme = null;
+        this.stepIdx = 0;
+        this.stepAccum = 0;
       }
 
       unlock() {
@@ -142,55 +211,170 @@
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
           if (!AudioCtx) return;
           this.ctx = new AudioCtx();
-          this._setupMotorHum();
+          this.musicGain = this.ctx.createGain();
+          this.musicGain.gain.value = 0.0;
+          this.musicGain.connect(this.ctx.destination);
         }
         if (this.ctx.state === 'suspended') {
           this.ctx.resume();
         }
       }
 
-      _setupMotorHum() {
-        if (!this.ctx) return;
-        const osc = this.ctx.createOscillator();
-        const filter = this.ctx.createBiquadFilter();
-        const gain = this.ctx.createGain();
-
-        osc.type = 'sawtooth';
-        osc.frequency.value = 72;
-
-        filter.type = 'lowpass';
-        filter.frequency.value = 155;
-        filter.Q.value = 2.2;
-
-        gain.gain.value = 0.0;
-
-        osc.connect(filter);
-        filter.connect(gain);
-        gain.connect(this.ctx.destination);
-        osc.start();
-
-        this.motorOsc = osc;
-        this.motorFilter = filter;
-        this.motorGain = gain;
+      stopMusic() {
+        this.musicRunning = false;
+        this.stepIdx = 0;
+        this.stepAccum = 0;
+        if (this.ctx && this.musicGain) {
+          this.musicGain.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.04);
+        }
       }
 
-      updateMotor(active, speedFactor) {
-        if (!this.ctx || !this.motorGain) return;
-        const now = this.ctx.currentTime;
+      updateMusic(dt, active, theme, isFrenzy = false) {
+        if (!this.ctx || !this.musicGain) return;
         if (!active || this.muted) {
-          this.motorGain.gain.setTargetAtTime(0.0, now, 0.06);
+          if (this.musicRunning) this.stopMusic();
           return;
         }
-        const targetGain = 0.008 + Math.min(1, speedFactor) * 0.014;
-        const targetFreq = 68 + Math.min(1, speedFactor) * 34;
-        this.motorGain.gain.setTargetAtTime(targetGain, now, 0.05);
-        this.motorOsc.frequency.setTargetAtTime(targetFreq, now, 0.05);
+
+        const now = this.ctx.currentTime;
+        if (!this.musicRunning) {
+          this.musicRunning = true;
+          this.musicTheme = theme;
+          this.stepIdx = 0;
+          this.stepAccum = 0;
+          this.musicGain.gain.setTargetAtTime(1.0, now, 0.04);
+          this._playMusicStep(theme, 0, isFrenzy);
+          this.stepIdx = 1;
+          return;
+        }
+
+        if (this.musicTheme !== theme) {
+          this.musicTheme = theme;
+          const total = theme === 'xmas' ? XMAS_MELODY_STEPS.length : FARM_MELODY_STEPS.length;
+          this.stepIdx = this.stepIdx % total;
+        }
+
+        const bpm = isFrenzy ? 154 : 132;
+        const eighthSec = 60 / (bpm * 2);
+        this.stepAccum += dt;
+
+        while (this.stepAccum >= eighthSec) {
+          this.stepAccum -= eighthSec;
+          const total = theme === 'xmas' ? XMAS_MELODY_STEPS.length : FARM_MELODY_STEPS.length;
+          this._playMusicStep(theme, this.stepIdx % total, isFrenzy);
+          this.stepIdx = (this.stepIdx + 1) % total;
+        }
+      }
+
+      _playMusicStep(theme, step, isFrenzy) {
+        if (!this.ctx || !this.musicGain || this.muted) return;
+        const t = this.ctx.currentTime;
+        const bpm = isFrenzy ? 154 : 132;
+        const eighthSec = 60 / (bpm * 2);
+        const isXmas = theme === 'xmas';
+
+        const melodySteps = isXmas ? XMAS_MELODY_STEPS : FARM_MELODY_STEPS;
+        const bassBars = isXmas ? XMAS_BASS_BARS : FARM_BASS_BARS;
+        const chordBars = isXmas ? XMAS_CHORD_BARS : FARM_CHORD_BARS;
+
+        const barIdx = Math.floor(step / 8);
+        const stepInBar = step % 8;
+
+        // 1. Lead Melody Voice
+        const note = melodySteps[step];
+        if (note) {
+          const freq = MIDI_TO_HZ(note.midi);
+          const dur = Math.max(0.11, note.dur * eighthSec * 0.90);
+
+          if (isXmas) {
+            // Warm holiday celesta / music-box chime
+            [
+              { mult: 1, type: 'sine', peak: 0.056 },
+              { mult: 2, type: 'triangle', peak: 0.016 }
+            ].forEach(({ mult, type, peak }) => {
+              const osc = this.ctx.createOscillator();
+              const g = this.ctx.createGain();
+              osc.type = type;
+              osc.frequency.setValueAtTime(freq * mult, t);
+              g.gain.setValueAtTime(0.0008, t);
+              g.gain.linearRampToValueAtTime(peak, t + 0.008);
+              g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+              osc.connect(g).connect(this.musicGain);
+              osc.start(t);
+              osc.stop(t + dur + 0.02);
+            });
+          } else {
+            // Cheerful vintage carnival calliope / arcade marimba
+            const lp = this.ctx.createBiquadFilter();
+            lp.type = 'lowpass';
+            lp.frequency.setValueAtTime(2100, t);
+            lp.connect(this.musicGain);
+
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, t);
+            g.gain.setValueAtTime(0.0008, t);
+            g.gain.linearRampToValueAtTime(0.060, t + 0.010);
+            g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+            osc.connect(g).connect(lp);
+            osc.start(t);
+            osc.stop(t + dur + 0.02);
+
+            const harmonic = this.ctx.createOscillator();
+            const hg = this.ctx.createGain();
+            harmonic.type = 'square';
+            harmonic.frequency.setValueAtTime(freq, t);
+            hg.gain.setValueAtTime(0.0004, t);
+            hg.gain.linearRampToValueAtTime(0.010, t + 0.008);
+            hg.gain.exponentialRampToValueAtTime(0.0004, t + dur * 0.72);
+            harmonic.connect(hg).connect(lp);
+            harmonic.start(t);
+            harmonic.stop(t + dur * 0.75 + 0.02);
+          }
+        }
+
+        // 2. Warm Walking Oom-Pah Bass on Beats 1 & 3
+        if (stepInBar === 0 || stepInBar === 4) {
+          const bassMidi = bassBars[barIdx][stepInBar === 0 ? 0 : 1];
+          const bOsc = this.ctx.createOscillator();
+          const bLp = this.ctx.createBiquadFilter();
+          const bG = this.ctx.createGain();
+          bOsc.type = 'triangle';
+          bOsc.frequency.setValueAtTime(MIDI_TO_HZ(bassMidi), t);
+          bLp.type = 'lowpass';
+          bLp.frequency.setValueAtTime(420, t);
+          const bDur = isXmas ? 0.28 : 0.21;
+          bG.gain.setValueAtTime(0.001, t);
+          bG.gain.linearRampToValueAtTime(0.052, t + 0.012);
+          bG.gain.exponentialRampToValueAtTime(0.0008, t + bDur);
+          bOsc.connect(bLp).connect(bG).connect(this.musicGain);
+          bOsc.start(t);
+          bOsc.stop(t + bDur + 0.02);
+        }
+
+        // 3. Soft Off-Beat Accompaniment Chords on Beats 2 & 4
+        if (stepInBar === 2 || stepInBar === 6) {
+          const chord = chordBars[barIdx];
+          chord.forEach((m) => {
+            const cOsc = this.ctx.createOscillator();
+            const cG = this.ctx.createGain();
+            cOsc.type = 'sine';
+            cOsc.frequency.setValueAtTime(MIDI_TO_HZ(m), t);
+            cG.gain.setValueAtTime(0.0005, t);
+            cG.gain.linearRampToValueAtTime(isXmas ? 0.016 : 0.019, t + 0.008);
+            cG.gain.exponentialRampToValueAtTime(0.0006, t + 0.13);
+            cOsc.connect(cG).connect(this.musicGain);
+            cOsc.start(t);
+            cOsc.stop(t + 0.15);
+          });
+        }
       }
 
       setMuted(m) {
         this.muted = m;
-        if (this.muted && this.motorGain && this.ctx) {
-          this.motorGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
+        if (this.muted) {
+          this.stopMusic();
         }
       }
 
@@ -2691,7 +2875,7 @@
       try {
         sessionStorage.setItem(SESSION_ROUNDS_KEY, String(completedRounds));
       } catch (_) {}
-      audio.updateMotor(false, 0);
+      audio.stopMusic();
 
       if (newRecordThisRound && score > 0) {
         saveBestScore(currentTheme, highScore);
@@ -3447,13 +3631,11 @@
         scoreDisplay.setValue(0);
       }
 
-      // --- Hen AI, Physics & Motor Audio ---
+      // --- Hen AI, Physics & Arcade Music Sequencer ---
       updateHenDirector(dt, elapsedSec);
       stepPhysics(dt, nowMs);
 
-      const isActiveRound = gameState === 'PLAYING' || gameState === 'GRACE';
-      const motorSpeedNorm = (Math.abs(henVel) / 6.5) * 0.5 + (Math.abs(nestVel) / NEST_MAX_SPEED) * 0.5;
-      audio.updateMotor(isActiveRound, motorSpeedNorm);
+      audio.updateMusic(dt, gameState === 'PLAYING', currentTheme, timeLeft <= 20);
 
       // --- Marquee Bulbs (Calm gentle breathing in Christmas mode) & Start Button Pulse ---
       const isXmasMode = currentTheme === 'xmas';
