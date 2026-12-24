@@ -1,0 +1,3294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>EGG CATCHER — 3D Electromechanical Arcade Machine</title>
+  <style>
+    :root {
+      --carnival-red: #c9221d;
+      --carnival-red-dark: #7d110e;
+      --carnival-yellow: #f8c537;
+      --carnival-gold: #ffdf73;
+      --carnival-cream: #fff6dc;
+      --led-red: #ff2b1e;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 42%, #2a1814 0%, #140b09 58%, #070404 100%);
+      font-family: 'Trebuchet MS', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      color: var(--carnival-cream);
+      touch-action: none;
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Floating +1 Score Popups Layer */
+    #popups-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 14;
+    }
+
+    .catch-popup {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      color: #ffe97d;
+      font-weight: 900;
+      font-size: 21px;
+      letter-spacing: 0.5px;
+      text-shadow: 0 2px 0 #7a140c, 0 0 12px rgba(255, 210, 60, 0.85);
+      animation: floatUp 0.68s cubic-bezier(0.18, 0.82, 0.32, 1) forwards;
+    }
+
+    @keyframes floatUp {
+      0%   { opacity: 0; transform: translate(-50%, -20%) scale(0.65); }
+      20%  { opacity: 1; transform: translate(-50%, -60%) scale(1.18); }
+      100% { opacity: 0; transform: translate(-50%, -165%) scale(0.95); }
+    }
+  </style>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+  <div id="popups-layer"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // =========================================================================
+    // 1. CONSTANTS & PLAYFIELD GEOMETRY SPECIFICATION
+    // =========================================================================
+    const FIELD_HALF_W = 6.0;
+    const FIELD_HALF_H = 8.0;
+    const EGG_Z = 0.50;
+    const EGG_RADIUS = 0.28;
+
+    const NAIL_ROWS = 11;
+    const NAIL_DX = 1.08;
+    const NAIL_TOP_Y = 4.65;
+    const NAIL_DY = 0.88;
+    const NAIL_RADIUS = 0.082; // Brass shaft collision radius
+
+    const HEN_RAIL_Y = 6.55;
+    const HEN_DROP_Y = 5.72;
+    const HEN_LIMIT_X = 4.85;
+
+    const NEST_BASE_Y = -5.95;
+    const NEST_LIMIT_X = 4.64;
+    const NEST_RIM_OFFSET_X = 1.08;
+    const NEST_RIM_OFFSET_Y = 0.12;
+    const NEST_RIM_RADIUS = 0.165;
+    const NEST_MAX_SPEED = 21.5;
+    const NEST_ACCEL = 145.0;
+    const NEST_BRAKE = 175.0;
+
+    const TROUGH_Y = -7.45;
+    const GRAVITY = -15.8;
+    const SUBSTEPS = 8;
+    const ROUND_DURATION = 60.0;
+
+    const THEME_STORAGE_KEY = 'agy_arcade_theme_v1';
+    const BEST_SCORE_KEYS = {
+      farm: 'agy_egg_catcher_best_v1',
+      xmas: 'agy_xmas_catcher_best_v1'
+    };
+
+    // =========================================================================
+    // 2. PURE ELECTROMECHANICAL WEB AUDIO SYNTHESIZER (NO MUSIC)
+    // =========================================================================
+    class ArcadeAudio {
+      constructor() {
+        this.ctx = null;
+        this.muted = false;
+        this.motorGain = null;
+        this.motorOsc = null;
+        this.motorFilter = null;
+      }
+
+      unlock() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          this.ctx = new AudioCtx();
+          this._setupMotorHum();
+        }
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      _setupMotorHum() {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const filter = this.ctx.createBiquadFilter();
+        const gain = this.ctx.createGain();
+
+        osc.type = 'sawtooth';
+        osc.frequency.value = 72;
+
+        filter.type = 'lowpass';
+        filter.frequency.value = 155;
+        filter.Q.value = 2.2;
+
+        gain.gain.value = 0.0;
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+
+        this.motorOsc = osc;
+        this.motorFilter = filter;
+        this.motorGain = gain;
+      }
+
+      updateMotor(active, speedFactor) {
+        if (!this.ctx || !this.motorGain) return;
+        const now = this.ctx.currentTime;
+        if (!active || this.muted) {
+          this.motorGain.gain.setTargetAtTime(0.0, now, 0.06);
+          return;
+        }
+        const targetGain = 0.008 + Math.min(1, speedFactor) * 0.014;
+        const targetFreq = 68 + Math.min(1, speedFactor) * 34;
+        this.motorGain.gain.setTargetAtTime(targetGain, now, 0.05);
+        this.motorOsc.frequency.setTargetAtTime(targetFreq, now, 0.05);
+      }
+
+      setMuted(m) {
+        this.muted = m;
+        if (this.muted && this.motorGain && this.ctx) {
+          this.motorGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
+        }
+      }
+
+      playSwitchClick() {
+        this.unlock();
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(1100, t);
+        osc.frequency.exponentialRampToValueAtTime(280, t + 0.025);
+        g.gain.setValueAtTime(0.18, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.028);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.03);
+      }
+
+      playCoinStart() {
+        this.unlock();
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+
+        // Coin metallic clink + drop ring
+        [1390, 2120].forEach((freq, idx) => {
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          const start = t + idx * 0.055;
+          osc.frequency.setValueAtTime(freq, start);
+          osc.frequency.exponentialRampToValueAtTime(freq * 1.03, start + 0.14);
+          g.gain.setValueAtTime(0.18, start);
+          g.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+          osc.connect(g).connect(this.ctx.destination);
+          osc.start(start);
+          osc.stop(start + 0.19);
+        });
+
+        // Relay solenoid clack
+        const rel = this.ctx.createOscillator();
+        const rg = this.ctx.createGain();
+        rel.type = 'square';
+        rel.frequency.setValueAtTime(220, t + 0.11);
+        rel.frequency.exponentialRampToValueAtTime(75, t + 0.16);
+        rg.gain.setValueAtTime(0.14, t + 0.11);
+        rg.gain.exponentialRampToValueAtTime(0.001, t + 0.165);
+        rel.connect(rg).connect(this.ctx.destination);
+        rel.start(t + 0.11);
+        rel.stop(t + 0.17);
+      }
+
+      playHenCluck() {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+
+        // Formant-filtered mechanical "bawk-cluck"
+        const osc = this.ctx.createOscillator();
+        const bp1 = this.ctx.createBiquadFilter();
+        const g = this.ctx.createGain();
+
+        osc.type = 'sawtooth';
+        const pitchJitter = 0.94 + Math.random() * 0.12;
+        osc.frequency.setValueAtTime(310 * pitchJitter, t);
+        osc.frequency.exponentialRampToValueAtTime(540 * pitchJitter, t + 0.042);
+        osc.frequency.exponentialRampToValueAtTime(235 * pitchJitter, t + 0.115);
+
+        bp1.type = 'bandpass';
+        bp1.frequency.setValueAtTime(920, t);
+        bp1.frequency.linearRampToValueAtTime(1350, t + 0.05);
+        bp1.Q.value = 3.6;
+
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.16, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.125);
+
+        osc.connect(bp1).connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.13);
+      }
+
+      playSleighJingle() {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        // Gentle 3-grain metallic sleigh-bell shake
+        [0, 0.038, 0.076].forEach((offset, idx) => {
+          const start = t + offset;
+          const jitter = 0.96 + Math.random() * 0.08;
+          [2480 * jitter, 3620 * jitter].forEach((freq, pIdx) => {
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, start);
+            const peak = (pIdx === 0 ? 0.085 : 0.05) * (idx === 1 ? 1.15 : 0.9);
+            g.gain.setValueAtTime(0.001, start);
+            g.gain.linearRampToValueAtTime(peak, start + 0.006);
+            g.gain.exponentialRampToValueAtTime(0.0008, start + 0.095);
+            osc.connect(g).connect(this.ctx.destination);
+            osc.start(start);
+            osc.stop(start + 0.10);
+          });
+        });
+      }
+
+      playBellTing(impactSpeed, rowNorm = 0.5) {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const vol = Math.min(0.15, Math.max(0.025, (impactSpeed / 10.5) * 0.13));
+        const baseFreq = 2020 + (1 - rowNorm) * 560 + (Math.random() - 0.5) * 180;
+
+        [1, 2.02].forEach((mult, idx) => {
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(baseFreq * mult, t);
+          g.gain.setValueAtTime(idx === 0 ? vol : vol * 0.32, t);
+          g.gain.exponentialRampToValueAtTime(0.0008, t + (idx === 0 ? 0.09 : 0.045));
+          osc.connect(g).connect(this.ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.095);
+        });
+      }
+
+      playPresentTock(impactSpeed, rowNorm = 0.5) {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const vol = Math.min(0.17, Math.max(0.03, (impactSpeed / 10.5) * 0.14));
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        const baseFreq = 540 + (1 - rowNorm) * 230 + (Math.random() - 0.5) * 90;
+        osc.frequency.setValueAtTime(baseFreq, t);
+        osc.frequency.exponentialRampToValueAtTime(210, t + 0.04);
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.044);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.048);
+      }
+
+      playNailTick(impactSpeed, rowNorm = 0.5) {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const vol = Math.min(0.24, Math.max(0.025, (impactSpeed / 10.5) * 0.20));
+
+        // Brass pin metallic ping
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        const baseFreq = 1650 + (1 - rowNorm) * 620 + (Math.random() - 0.5) * 240;
+        osc.frequency.setValueAtTime(baseFreq, t);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.68, t + 0.036);
+
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.04);
+
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.044);
+      }
+
+      playEggClack(impactSpeed) {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const vol = Math.min(0.20, Math.max(0.03, (impactSpeed / 9.0) * 0.16));
+
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        const f = 920 + Math.random() * 180;
+        osc.frequency.setValueAtTime(f, t);
+        osc.frequency.exponentialRampToValueAtTime(420, t + 0.026);
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.028);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.03);
+      }
+
+      playRimBonk(impactSpeed) {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const vol = Math.min(0.22, Math.max(0.05, (impactSpeed / 10) * 0.18));
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(240, t);
+        osc.frequency.exponentialRampToValueAtTime(105, t + 0.055);
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.065);
+      }
+
+      playCatch(isXmas = false) {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+
+        // 1. Soft chute / plush velvet sack thump
+        const thump = this.ctx.createOscillator();
+        const tg = this.ctx.createGain();
+        thump.type = 'sine';
+        thump.frequency.setValueAtTime(isXmas ? 142 : 165, t);
+        thump.frequency.exponentialRampToValueAtTime(58, t + 0.08);
+        tg.gain.setValueAtTime(0.23, t);
+        tg.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+        thump.connect(tg).connect(this.ctx.destination);
+        thump.start(t);
+        thump.stop(t + 0.09);
+
+        if (isXmas) {
+          // Warm festive two-note chime + sleigh-bell sparkle
+          [
+            { freq: 1046.5, delay: 0.015, gain: 0.14, dur: 0.24 },
+            { freq: 1568.0, delay: 0.055, gain: 0.16, dur: 0.34 },
+            { freq: 3136.0, delay: 0.055, gain: 0.05, dur: 0.20 }
+          ].forEach(({ freq, delay, gain, dur }) => {
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, t + delay);
+            g.gain.setValueAtTime(gain, t + delay);
+            g.gain.exponentialRampToValueAtTime(0.0008, t + delay + dur);
+            osc.connect(g).connect(this.ctx.destination);
+            osc.start(t + delay);
+            osc.stop(t + delay + dur + 0.01);
+          });
+          return;
+        }
+
+        // 2. Crisp electromechanical counter solenoid bell ding
+        const bellTime = t + 0.022;
+        [
+          { freq: 1568, gain: 0.19, dur: 0.34 },
+          { freq: 3960, gain: 0.08, dur: 0.18 },
+          { freq: 5240, gain: 0.04, dur: 0.11 }
+        ].forEach(({ freq, gain, dur }) => {
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, bellTime);
+          g.gain.setValueAtTime(gain, bellTime);
+          g.gain.exponentialRampToValueAtTime(0.0008, bellTime + dur);
+          osc.connect(g).connect(this.ctx.destination);
+          osc.start(bellTime);
+          osc.stop(bellTime + dur + 0.01);
+        });
+      }
+
+      playMissTrough() {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(118, t);
+        osc.frequency.exponentialRampToValueAtTime(56, t + 0.065);
+        g.gain.setValueAtTime(0.11, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.075);
+      }
+
+      playCountdownTick(urgent = false) {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(urgent ? 980 : 720, t);
+        osc.frequency.exponentialRampToValueAtTime(260, t + 0.032);
+        g.gain.setValueAtTime(urgent ? 0.11 : 0.075, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.04);
+      }
+
+      playBuzzer() {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        [112, 116.5].forEach((freq) => {
+          const osc = this.ctx.createOscillator();
+          const lp = this.ctx.createBiquadFilter();
+          const g = this.ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(freq, t);
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(620, t);
+          g.gain.setValueAtTime(0.14, t);
+          g.gain.setValueAtTime(0.14, t + 0.48);
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+          osc.connect(lp).connect(g).connect(this.ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.67);
+        });
+      }
+
+      playHighScoreFanfare() {
+        if (!this.ctx || this.muted) return;
+        const t = this.ctx.currentTime;
+        const notes = [1046.5, 1318.5, 1568.0, 2093.0, 1568.0, 2093.0];
+        notes.forEach((freq, i) => {
+          const start = t + i * 0.09;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, start);
+          g.gain.setValueAtTime(0.16, start);
+          g.gain.exponentialRampToValueAtTime(0.001, start + 0.30);
+          osc.connect(g).connect(this.ctx.destination);
+          osc.start(start);
+          osc.stop(start + 0.32);
+        });
+      }
+    }
+
+    const audio = new ArcadeAudio();
+
+    // =========================================================================
+    // 3. PROCEDURAL TEXTURES (BARNYARD MURAL, MARQUEE, 7-SEGMENT LEDS, GLASS)
+    // =========================================================================
+    function createBarnyardBackdropTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 1365;
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width;
+      const H = canvas.height;
+
+      // Sunny vintage carnival sky gradient
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, H * 0.62);
+      skyGrad.addColorStop(0.0, '#57b5f7');
+      skyGrad.addColorStop(0.55, '#9ad9ff');
+      skyGrad.addColorStop(1.0, '#fff0b8');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Warm sun & vintage radial rays behind the barn
+      const sunX = W * 0.76;
+      const sunY = H * 0.23;
+      ctx.save();
+      ctx.translate(sunX, sunY);
+      for (let i = 0; i < 18; i++) {
+        ctx.rotate((Math.PI * 2) / 18);
+        ctx.fillStyle = 'rgba(255, 244, 180, 0.16)';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-42, -900);
+        ctx.lineTo(42, -900);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+
+      const sunGlow = ctx.createRadialGradient(sunX, sunY, 18, sunX, sunY, 150);
+      sunGlow.addColorStop(0, '#fffbe0');
+      sunGlow.addColorStop(0.35, '#ffe177');
+      sunGlow.addColorStop(1, 'rgba(255, 225, 119, 0)');
+      ctx.fillStyle = sunGlow;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 150, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Puffy painted carnival clouds
+      function drawCloud(cx, cy, scale) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(scale, scale);
+        ctx.fillStyle = 'rgba(255, 252, 242, 0.92)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 44, 0, Math.PI * 2);
+        ctx.arc(38, -10, 36, 0, Math.PI * 2);
+        ctx.arc(74, 2, 30, 0, Math.PI * 2);
+        ctx.arc(-36, 6, 30, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      drawCloud(210, 250, 1.15);
+      drawCloud(530, 195, 0.9);
+      drawCloud(830, 320, 0.85);
+
+      // Top hen house wooden beam backdrop header
+      const loftGrad = ctx.createLinearGradient(0, 0, 0, 155);
+      loftGrad.addColorStop(0, '#6c3918');
+      loftGrad.addColorStop(1, '#8c4e24');
+      ctx.fillStyle = loftGrad;
+      ctx.fillRect(0, 0, W, 142);
+      ctx.fillStyle = '#53290e';
+      ctx.fillRect(0, 136, W, 10);
+
+      // Distant rolling hills
+      ctx.fillStyle = '#86c85a';
+      ctx.beginPath();
+      ctx.moveTo(0, H * 0.62);
+      ctx.quadraticCurveTo(W * 0.28, H * 0.51, W * 0.58, H * 0.60);
+      ctx.quadraticCurveTo(W * 0.82, H * 0.66, W, H * 0.56);
+      ctx.lineTo(W, H);
+      ctx.lineTo(0, H);
+      ctx.closePath();
+      ctx.fill();
+
+      // Classic Red Barn & Silo on left-center horizon
+      const bx = 145;
+      const by = H * 0.57;
+      // Silo
+      ctx.fillStyle = '#dfd8c8';
+      ctx.fillRect(bx + 185, by - 145, 58, 155);
+      ctx.fillStyle = '#b93127';
+      ctx.beginPath();
+      ctx.arc(bx + 214, by - 145, 29, Math.PI, 0);
+      ctx.fill();
+      // Barn main walls & gambrel roof
+      ctx.fillStyle = '#c42b21';
+      ctx.beginPath();
+      ctx.moveTo(bx, by + 15);
+      ctx.lineTo(bx, by - 78);
+      ctx.lineTo(bx + 36, by - 132);
+      ctx.lineTo(bx + 100, by - 158);
+      ctx.lineTo(bx + 164, by - 132);
+      ctx.lineTo(bx + 200, by - 78);
+      ctx.lineTo(bx + 200, by + 15);
+      ctx.closePath();
+      ctx.fill();
+      // Barn roof trim
+      ctx.strokeStyle = '#fff5df';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(bx - 6, by - 75);
+      ctx.lineTo(bx + 36, by - 134);
+      ctx.lineTo(bx + 100, by - 160);
+      ctx.lineTo(bx + 164, by - 134);
+      ctx.lineTo(bx + 206, by - 75);
+      ctx.stroke();
+      // Barn X-door & loft window
+      ctx.strokeStyle = '#fff5df';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(bx + 68, by - 64, 64, 76);
+      ctx.beginPath();
+      ctx.moveTo(bx + 68, by - 64);
+      ctx.lineTo(bx + 132, by + 12);
+      ctx.moveTo(bx + 132, by - 64);
+      ctx.lineTo(bx + 68, by + 12);
+      ctx.stroke();
+      ctx.fillStyle = '#4a1b14';
+      ctx.fillRect(bx + 84, by - 122, 32, 34);
+      ctx.strokeRect(bx + 84, by - 122, 32, 34);
+
+      // Foreground lush green & golden pasture hills
+      const hillGrad = ctx.createLinearGradient(0, H * 0.58, 0, H);
+      hillGrad.addColorStop(0, '#6ab83f');
+      hillGrad.addColorStop(0.55, '#4d962c');
+      hillGrad.addColorStop(1, '#366d1e');
+      ctx.fillStyle = hillGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, H * 0.63);
+      ctx.quadraticCurveTo(W * 0.42, H * 0.57, W, H * 0.65);
+      ctx.lineTo(W, H);
+      ctx.lineTo(0, H);
+      ctx.closePath();
+      ctx.fill();
+
+      // Wooden farm split-rail fence along lower meadow
+      const fenceY = H * 0.77;
+      ctx.fillStyle = '#9c6234';
+      ctx.strokeStyle = '#5e3516';
+      ctx.lineWidth = 3;
+      for (let r = 0; r < 2; r++) {
+        const ry = fenceY + r * 34;
+        ctx.fillRect(0, ry, W, 13);
+        ctx.strokeRect(0, ry, W, 13);
+      }
+      for (let px = 42; px < W; px += 118) {
+        ctx.fillStyle = '#8b5327';
+        ctx.fillRect(px, fenceY - 18, 18, 92);
+        ctx.strokeRect(px, fenceY - 18, 18, 92);
+      }
+
+      // Golden straw & wildflowers scattered organically along lower meadow
+      const pseudoRand = (seed) => {
+        const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+        return s - Math.floor(s);
+      };
+      for (let i = 0; i < 58; i++) {
+        const fx = 24 + pseudoRand(i * 2.13) * (W - 48);
+        const fy = H * 0.83 + pseudoRand(i * 5.71 + 19.3) * (H * 0.13);
+        ctx.fillStyle = i % 3 === 0 ? '#ffe56b' : '#fff8e2';
+        ctx.beginPath();
+        ctx.arc(fx, fy, 3.8 + pseudoRand(i * 9.1) * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Subtle painted cabinet board vignette so bright white eggs & brass pins pop clearly
+      const vig = ctx.createRadialGradient(W * 0.5, H * 0.48, W * 0.25, W * 0.5, H * 0.5, H * 0.66);
+      vig.addColorStop(0, 'rgba(255, 248, 220, 0.0)');
+      vig.addColorStop(1, 'rgba(28, 14, 6, 0.36)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, W, H);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createChristmasBackdropTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 1365;
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width;
+      const H = canvas.height;
+
+      // Calm starry twilight winter sky (high contrast for bright presents & golden bells)
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, H * 0.64);
+      skyGrad.addColorStop(0.0, '#0d1f3c');
+      skyGrad.addColorStop(0.52, '#1c3e6b');
+      skyGrad.addColorStop(1.0, '#416f9c');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Calm static painted stars in upper sky
+      const pseudoRand = (seed) => {
+        const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+        return s - Math.floor(s);
+      };
+      for (let i = 0; i < 52; i++) {
+        const sx = 28 + pseudoRand(i * 3.17) * (W - 56);
+        const sy = 160 + pseudoRand(i * 7.43) * (H * 0.36);
+        const sr = 1.6 + pseudoRand(i * 11.9) * 2.4;
+        ctx.fillStyle = i % 4 === 0 ? '#fff4b8' : 'rgba(255, 252, 240, 0.85)';
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Warm glowing winter full moon
+      const moonX = W * 0.77;
+      const moonY = H * 0.22;
+      const moonHalo = ctx.createRadialGradient(moonX, moonY, 20, moonX, moonY, 155);
+      moonHalo.addColorStop(0.0, 'rgba(255, 248, 205, 0.95)');
+      moonHalo.addColorStop(0.32, 'rgba(255, 236, 165, 0.35)');
+      moonHalo.addColorStop(1.0, 'rgba(255, 236, 165, 0)');
+      ctx.fillStyle = moonHalo;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 155, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff9de';
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 46, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Top sleigh-loft dark spruce beam with snowy frost trim
+      const loftGrad = ctx.createLinearGradient(0, 0, 0, 145);
+      loftGrad.addColorStop(0, '#2c170d');
+      loftGrad.addColorStop(1, '#4a2816');
+      ctx.fillStyle = loftGrad;
+      ctx.fillRect(0, 0, W, 138);
+
+      ctx.fillStyle = '#eef7ff';
+      for (let sx = 0; sx <= W; sx += 44) {
+        ctx.beginPath();
+        ctx.arc(sx, 138, 24, 0, Math.PI);
+        ctx.fill();
+      }
+
+      // Distant snowy hills
+      ctx.fillStyle = '#b9d4ec';
+      ctx.beginPath();
+      ctx.moveTo(0, H * 0.61);
+      ctx.quadraticCurveTo(W * 0.30, H * 0.51, W * 0.60, H * 0.59);
+      ctx.quadraticCurveTo(W * 0.84, H * 0.64, W, H * 0.55);
+      ctx.lineTo(W, H);
+      ctx.lineTo(0, H);
+      ctx.closePath();
+      ctx.fill();
+
+      // Cozy Snow-Roofed Village Cottage on left-center horizon
+      const cx = 145;
+      const cy = H * 0.58;
+      // Chimney
+      ctx.fillStyle = '#7c241c';
+      ctx.fillRect(cx + 145, cy - 148, 30, 65);
+      ctx.fillStyle = '#f5faff';
+      ctx.fillRect(cx + 141, cy - 153, 38, 12);
+      // Cottage walls
+      ctx.fillStyle = '#9c2d23';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + 16);
+      ctx.lineTo(cx, cy - 78);
+      ctx.lineTo(cx + 100, cy - 152);
+      ctx.lineTo(cx + 200, cy - 78);
+      ctx.lineTo(cx + 200, cy + 16);
+      ctx.closePath();
+      ctx.fill();
+      // Snowy gabled roof
+      ctx.strokeStyle = '#f7fbff';
+      ctx.lineWidth = 16;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 12, cy - 72);
+      ctx.lineTo(cx + 100, cy - 155);
+      ctx.lineTo(cx + 212, cy - 72);
+      ctx.stroke();
+      // Glowing amber cottage windows & festive wreath door
+      ctx.fillStyle = '#ffe070';
+      ctx.fillRect(cx + 28, cy - 58, 42, 42);
+      ctx.fillRect(cx + 130, cy - 58, 42, 42);
+      ctx.strokeStyle = '#5c1a12';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(cx + 28, cy - 58, 42, 42);
+      ctx.strokeRect(cx + 130, cy - 58, 42, 42);
+      ctx.fillStyle = '#5a2d14';
+      ctx.fillRect(cx + 84, cy - 56, 32, 70);
+      ctx.strokeStyle = '#1f7a3a';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(cx + 100, cy - 32, 10, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Decorated Evergreen Christmas Tree on right horizon
+      const tx = 790;
+      const ty = H * 0.60;
+      ctx.fillStyle = '#4f2c16';
+      ctx.fillRect(tx - 16, ty - 8, 32, 36);
+      [
+        { y: ty - 18, w: 108, h: 74 },
+        { y: ty - 66, w: 88, h: 68 },
+        { y: ty - 110, w: 68, h: 60 },
+        { y: ty - 150, w: 46, h: 52 }
+      ].forEach((tier) => {
+        ctx.fillStyle = '#185c30';
+        ctx.beginPath();
+        ctx.moveTo(tx, tier.y - tier.h);
+        ctx.lineTo(tx - tier.w, tier.y);
+        ctx.lineTo(tx + tier.w, tier.y);
+        ctx.closePath();
+        ctx.fill();
+        // Snow frost on branch tips
+        ctx.strokeStyle = '#eef8ff';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(tx - tier.w + 4, tier.y - 2);
+        ctx.lineTo(tx + tier.w - 4, tier.y - 2);
+        ctx.stroke();
+      });
+      // Golden Star topper & static painted baubles
+      ctx.fillStyle = '#ffe055';
+      ctx.beginPath();
+      ctx.arc(tx, ty - 206, 14, 0, Math.PI * 2);
+      ctx.fill();
+      [
+        [-38, -36, '#e62e25'], [32, -42, '#ffd24c'], [-22, -84, '#ffd24c'],
+        [24, -92, '#e62e25'], [0, -132, '#ffd24c'], [-48, -28, '#ffd24c']
+      ].forEach(([ox, oy, col]) => {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(tx + ox, ty + oy, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Foreground gentle snowy slope
+      const snowGrad = ctx.createLinearGradient(0, H * 0.60, 0, H);
+      snowGrad.addColorStop(0.0, '#e5f2fc');
+      snowGrad.addColorStop(0.55, '#c6ddf0');
+      snowGrad.addColorStop(1.0, '#9ab9d6');
+      ctx.fillStyle = snowGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, H * 0.63);
+      ctx.quadraticCurveTo(W * 0.44, H * 0.58, W, H * 0.65);
+      ctx.lineTo(W, H);
+      ctx.lineTo(0, H);
+      ctx.closePath();
+      ctx.fill();
+
+      // Snow-dusted wooden split-rail fence
+      const fenceY = H * 0.77;
+      for (let r = 0; r < 2; r++) {
+        const ry = fenceY + r * 34;
+        ctx.fillStyle = '#7d4b26';
+        ctx.fillRect(0, ry, W, 13);
+        ctx.fillStyle = '#f5faff';
+        ctx.fillRect(0, ry - 4, W, 5);
+      }
+      for (let px = 42; px < W; px += 118) {
+        ctx.fillStyle = '#6b3e1d';
+        ctx.fillRect(px, fenceY - 18, 18, 92);
+        ctx.fillStyle = '#f7fbff';
+        ctx.fillRect(px - 2, fenceY - 23, 22, 7);
+      }
+
+      // Subtle cozy edge vignette
+      const vig = ctx.createRadialGradient(W * 0.5, H * 0.48, W * 0.25, W * 0.5, H * 0.5, H * 0.68);
+      vig.addColorStop(0, 'rgba(255, 255, 255, 0.0)');
+      vig.addColorStop(1, 'rgba(10, 22, 42, 0.34)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, W, H);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createChristmasMarqueeTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width;
+      const H = canvas.height;
+
+      // Warm golden-cream & holly holiday marquee backdrop
+      const bg = ctx.createRadialGradient(W / 2, H / 2, 30, W / 2, H / 2, W * 0.56);
+      bg.addColorStop(0.0, '#fff9d6');
+      bg.addColorStop(0.60, '#f7cd52');
+      bg.addColorStop(1.0, '#d69524');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+
+      // Pine-green & cranberry-red holiday borders
+      ctx.strokeStyle = '#165b2d';
+      ctx.lineWidth = 18;
+      ctx.strokeRect(14, 14, W - 28, H - 28);
+
+      ctx.strokeStyle = '#c42019';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(28, 28, W - 56, H - 56);
+
+      // Left emblem: Golden Bell | Right emblem: Wrapped Holiday Gift
+      [90, W - 90].forEach((ex, idx) => {
+        ctx.save();
+        ctx.translate(ex, H / 2);
+        ctx.fillStyle = '#165b2d';
+        ctx.beginPath();
+        ctx.arc(0, 0, 48, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (idx === 0) {
+          // Golden Bell icon
+          ctx.fillStyle = '#ffd54f';
+          ctx.beginPath();
+          ctx.arc(0, -6, 20, Math.PI, 0);
+          ctx.lineTo(27, 22);
+          ctx.lineTo(-27, 22);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#e09b19';
+          ctx.beginPath();
+          ctx.arc(0, 25, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#d9231b';
+          ctx.beginPath();
+          ctx.arc(0, -24, 8, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Wrapped Gift Box icon
+          ctx.fillStyle = '#d4221b';
+          ctx.fillRect(-23, -18, 46, 42);
+          ctx.fillStyle = '#ffd859';
+          ctx.fillRect(-6, -18, 12, 42);
+          ctx.fillRect(-23, -2, 46, 11);
+          ctx.beginPath();
+          ctx.ellipse(-10, -23, 10, 6, -0.4, 0, Math.PI * 2);
+          ctx.ellipse(10, -23, 10, 6, 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      });
+
+      // Holiday Carnival Title: SANTA'S DROP
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 84px "Trebuchet MS", Impact, sans-serif';
+
+      ctx.fillStyle = '#10381c';
+      ctx.fillText("SANTA'S DROP", W / 2 + 6, H / 2 + 9);
+
+      ctx.lineWidth = 17;
+      ctx.strokeStyle = '#165b2d';
+      ctx.strokeText("SANTA'S DROP", W / 2, H / 2 + 2);
+
+      const textGrad = ctx.createLinearGradient(0, 55, 0, 195);
+      textGrad.addColorStop(0, '#ff3d2e');
+      textGrad.addColorStop(0.5, '#c91b14');
+      textGrad.addColorStop(1, '#850d08');
+      ctx.fillStyle = textGrad;
+      ctx.fillText("SANTA'S DROP", W / 2, H / 2 + 2);
+
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#fff9e6';
+      ctx.strokeText("SANTA'S DROP", W / 2, H / 2 + 2);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createMarqueeTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width;
+      const H = canvas.height;
+
+      // Backlit warm yellow-to-orange carnival sunburst marquee
+      const bg = ctx.createRadialGradient(W / 2, H / 2, 30, W / 2, H / 2, W * 0.55);
+      bg.addColorStop(0.0, '#fff7be');
+      bg.addColorStop(0.55, '#ffcc38');
+      bg.addColorStop(1.0, '#e07b14');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+
+      // Decorative red carnival stripes & inner border
+      ctx.strokeStyle = '#b91c16';
+      ctx.lineWidth = 18;
+      ctx.strokeRect(14, 14, W - 28, H - 28);
+
+      ctx.strokeStyle = '#fff5cf';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(28, 28, W - 56, H - 56);
+
+      // Painted egg badges left and right
+      [90, W - 90].forEach((ex) => {
+        ctx.save();
+        ctx.translate(ex, H / 2);
+        ctx.fillStyle = '#b91c16';
+        ctx.beginPath();
+        ctx.arc(0, 0, 48, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff8e8';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 23, 32, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd24c';
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+        ctx.restore();
+      });
+
+      // Bold vintage carnival lettering: EGG CATCHER
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 88px "Trebuchet MS", Impact, sans-serif';
+
+      // Deep 3D drop shadow
+      ctx.fillStyle = '#4e0a06';
+      ctx.fillText('EGG CATCHER', W / 2 + 6, H / 2 + 9);
+
+      // Outer crimson stroke
+      ctx.lineWidth = 18;
+      ctx.strokeStyle = '#9e130d';
+      ctx.strokeText('EGG CATCHER', W / 2, H / 2 + 2);
+
+      // Bright red-orange letter fill
+      const textGrad = ctx.createLinearGradient(0, 55, 0, 195);
+      textGrad.addColorStop(0, '#ff452e');
+      textGrad.addColorStop(0.5, '#d61c15');
+      textGrad.addColorStop(1, '#8f0d09');
+      ctx.fillStyle = textGrad;
+      ctx.fillText('EGG CATCHER', W / 2, H / 2 + 2);
+
+      // Inner cream highlight stroke
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#fff6cf';
+      ctx.strokeText('EGG CATCHER', W / 2, H / 2 + 2);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createStrawTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#c89238';
+      ctx.fillRect(0, 0, 256, 256);
+
+      // Woven basket cross-hatching
+      for (let y = 0; y < 256; y += 16) {
+        for (let x = 0; x < 256; x += 32) {
+          const offset = ((y / 16) % 2) * 16;
+          ctx.fillStyle = '#dfa94a';
+          ctx.fillRect((x + offset) % 256, y + 2, 26, 11);
+          ctx.fillStyle = '#8f601c';
+          ctx.fillRect((x + offset) % 256, y + 13, 28, 3);
+        }
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(4, 2);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function createGlassReflectionTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, 512, 512);
+
+      ctx.save();
+      ctx.translate(256, 256);
+      ctx.rotate(-Math.PI / 5);
+      const grad = ctx.createLinearGradient(-320, 0, 320, 0);
+      grad.addColorStop(0.0, 'rgba(255,255,255,0)');
+      grad.addColorStop(0.26, 'rgba(255,255,255,0.22)');
+      grad.addColorStop(0.32, 'rgba(255,255,255,0.03)');
+      grad.addColorStop(0.42, 'rgba(255,255,255,0.14)');
+      grad.addColorStop(0.50, 'rgba(255,255,255,0)');
+      grad.addColorStop(1.0, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(-400, -400, 800, 800);
+      ctx.restore();
+
+      const tex = new THREE.CanvasTexture(canvas);
+      return tex;
+    }
+
+    // 7-Segment Red LED Display Renderer
+    const SEG_MAP = {
+      '0': [1, 1, 1, 1, 1, 1, 0],
+      '1': [0, 1, 1, 0, 0, 0, 0],
+      '2': [1, 1, 0, 1, 1, 0, 1],
+      '3': [1, 1, 1, 1, 0, 0, 1],
+      '4': [0, 1, 1, 0, 0, 1, 1],
+      '5': [1, 0, 1, 1, 0, 1, 1],
+      '6': [1, 0, 1, 1, 1, 1, 1],
+      '7': [1, 1, 1, 0, 0, 0, 0],
+      '8': [1, 1, 1, 1, 1, 1, 1],
+      '9': [1, 1, 1, 1, 0, 1, 1],
+      '-': [0, 0, 0, 0, 0, 0, 1],
+      ' ': [0, 0, 0, 0, 0, 0, 0]
+    };
+
+    class SevenSegmentDisplay {
+      constructor(label, digitsCount = 3, accentColor = '#ff2a1f') {
+        this.label = label;
+        this.digitsCount = digitsCount;
+        this.accentColor = accentColor;
+        this.currentStr = '0'.repeat(digitsCount);
+        this.lastText = '';
+
+        this.canvas = document.createElement('canvas');
+        this.canvas.width = 320;
+        this.canvas.height = 160;
+        this.ctx = this.canvas.getContext('2d');
+
+        this.texture = new THREE.CanvasTexture(this.canvas);
+        this.texture.colorSpace = THREE.SRGBColorSpace;
+        this.setValue(this.currentStr, true);
+      }
+
+      setLabel(newLabel) {
+        if (this.label === newLabel) return;
+        this.label = newLabel;
+        this.setValue(this.currentStr, true, false);
+      }
+
+      setValue(str, force = false, blinkOff = false) {
+        const clean = String(str).padStart(this.digitsCount, '0').slice(-this.digitsCount);
+        this.currentStr = clean;
+        const key = `${this.label}_${clean}_${blinkOff}`;
+        if (!force && key === this.lastText) return;
+        this.lastText = key;
+
+        const ctx = this.ctx;
+        const W = this.canvas.width;
+        const H = this.canvas.height;
+
+        // Recessed dark acrylic LED housing
+        ctx.fillStyle = '#0d0404';
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.strokeStyle = '#d9a536';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(4, 4, W - 8, H - 8);
+
+        // Top printed label
+        ctx.fillStyle = '#f5d27a';
+        ctx.font = '800 22px "Trebuchet MS", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(this.label, W / 2, 30);
+
+        // Draw each 7-segment digit
+        const digitW = 54;
+        const digitH = 88;
+        const gap = 18;
+        const totalW = this.digitsCount * digitW + (this.digitsCount - 1) * gap;
+        const startX = (W - totalW) / 2;
+        const startY = 48;
+
+        for (let i = 0; i < this.digitsCount; i++) {
+          const ch = blinkOff ? ' ' : clean[i];
+          const segs = SEG_MAP[ch] || SEG_MAP[' '];
+          this._drawDigit(ctx, startX + i * (digitW + gap), startY, digitW, digitH, segs);
+        }
+
+        this.texture.needsUpdate = true;
+      }
+
+      _drawDigit(ctx, x, y, w, h, segs) {
+        const t = 9; // segment thickness
+        const half = h / 2;
+        const defs = [
+          // a (top)
+          [[x + t, y], [x + w - t, y], [x + w - t * 1.4, y + t], [x + t * 1.4, y + t]],
+          // b (top-right)
+          [[x + w, y + t * 0.6], [x + w, y + half - t * 0.4], [x + w - t, y + half - t], [x + w - t, y + t * 1.3]],
+          // c (bottom-right)
+          [[x + w, y + half + t * 0.4], [x + w, y + h - t * 0.6], [x + w - t, y + h - t * 1.3], [x + w - t, y + half + t]],
+          // d (bottom)
+          [[x + t * 1.4, y + h - t], [x + w - t * 1.4, y + h - t], [x + w - t, y + h], [x + t, y + h]],
+          // e (bottom-left)
+          [[x, y + half + t * 0.4], [x + t, y + half + t], [x + t, y + h - t * 1.3], [x, y + h - t * 0.6]],
+          // f (top-left)
+          [[x, y + t * 0.6], [x + t, y + t * 1.3], [x + t, y + half - t], [x, y + half - t * 0.4]],
+          // g (middle)
+          [[x + t * 0.9, y + half], [x + t * 1.5, y + half - t * 0.55], [x + w - t * 1.5, y + half - t * 0.55], [x + w - t * 0.9, y + half], [x + w - t * 1.5, y + half + t * 0.55], [x + t * 1.5, y + half + t * 0.55]]
+        ];
+
+        defs.forEach((pts, idx) => {
+          const on = segs[idx] === 1;
+          ctx.save();
+          ctx.beginPath();
+          pts.forEach(([px, py], pIdx) => {
+            if (pIdx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.closePath();
+          if (on) {
+            ctx.fillStyle = this.accentColor;
+            ctx.shadowColor = this.accentColor;
+            ctx.shadowBlur = 14;
+          } else {
+            ctx.fillStyle = '#290b0a';
+            ctx.shadowBlur = 0;
+          }
+          ctx.fill();
+          ctx.restore();
+        });
+      }
+    }
+
+    // =========================================================================
+    // 4. THREE.JS SCENE, LIGHTING & 3D CABINET CONSTRUCTION
+    // =========================================================================
+    const container = document.getElementById('canvas-container');
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+
+    // Procedural warm carnival studio environment reflection map so brass & chrome gleam
+    (function setupCarnivalEnvMap() {
+      const envCanvas = document.createElement('canvas');
+      envCanvas.width = 256;
+      envCanvas.height = 128;
+      const ectx = envCanvas.getContext('2d');
+      const g = ectx.createLinearGradient(0, 0, 0, 128);
+      g.addColorStop(0.0, '#fff2c6');
+      g.addColorStop(0.42, '#ffd07a');
+      g.addColorStop(0.55, '#5c2818');
+      g.addColorStop(1.0, '#1e0d09');
+      ectx.fillStyle = g;
+      ectx.fillRect(0, 0, 256, 128);
+      // Bright carnival bulb specular hotspots
+      ectx.fillStyle = '#ffffff';
+      [36, 92, 164, 220].forEach((hx) => {
+        ectx.beginPath();
+        ectx.arc(hx, 30, 10, 0, Math.PI * 2);
+        ectx.fill();
+      });
+      const envTex = new THREE.CanvasTexture(envCanvas);
+      envTex.mapping = THREE.EquirectangularReflectionMapping;
+      envTex.colorSpace = THREE.SRGBColorSpace;
+      scene.environment = envTex;
+      scene.environmentIntensity = 0.85;
+    })();
+
+    const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.5, 140);
+    let baseCamZ = 37.5;
+    let camTargetOffsetX = 0;
+    let camTargetOffsetY = 0;
+
+    function updateCameraFraming() {
+      const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      camera.aspect = aspect;
+      camera.updateProjectionMatrix();
+
+      const boxWidth = 15.8;
+      const boxHeight = 24.4;
+      const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+      const distH = (boxHeight * 0.5) / tanHalfFov;
+      const distW = (boxWidth * 0.5) / (tanHalfFov * aspect);
+      baseCamZ = Math.max(distH, distW) + 1.85;
+    }
+    updateCameraFraming();
+    camera.position.set(0, 0.7, baseCamZ);
+    camera.lookAt(0, 0.55, 0.4);
+
+    // Warm Carnival Lighting
+    const ambientLight = new THREE.AmbientLight(0xfff1d6, 1.05);
+    scene.add(ambientLight);
+
+    const hemiLight = new THREE.HemisphereLight(0xfff6dd, 0x3b1f14, 0.65);
+    scene.add(hemiLight);
+
+    // Main Cabinet Interior Spotlight (casts crisp depth shadows of nails, hen, eggs & nest onto mural)
+    const mainDirLight = new THREE.DirectionalLight(0xfff3d8, 1.75);
+    mainDirLight.position.set(2.4, 9.5, 12.5);
+    mainDirLight.castShadow = true;
+    mainDirLight.shadow.mapSize.width = 2048;
+    mainDirLight.shadow.mapSize.height = 2048;
+    mainDirLight.shadow.camera.near = 2;
+    mainDirLight.shadow.camera.far = 28;
+    mainDirLight.shadow.camera.left = -8.5;
+    mainDirLight.shadow.camera.right = 8.5;
+    mainDirLight.shadow.camera.top = 11.0;
+    mainDirLight.shadow.camera.bottom = -11.0;
+    mainDirLight.shadow.bias = -0.0012;
+    scene.add(mainDirLight);
+
+    // Warm tungsten fill light from marquee header
+    const marqueeGlowLight = new THREE.PointLight(0xffb84d, 1.2, 24, 1.4);
+    marqueeGlowLight.position.set(0, 9.5, 4.8);
+    scene.add(marqueeGlowLight);
+
+    // Shared Materials (dynamically themed between Farm & Christmas!)
+    const redWoodMat = new THREE.MeshStandardMaterial({ color: 0xc21e19, roughness: 0.36, metalness: 0.08 });
+    const darkRedMat = new THREE.MeshStandardMaterial({ color: 0x7a100c, roughness: 0.48, metalness: 0.08 });
+    const yellowTrimMat = new THREE.MeshStandardMaterial({ color: 0xf5bf2b, roughness: 0.28, metalness: 0.14 });
+    const deflectorMat = new THREE.MeshStandardMaterial({ color: 0xf5bf2b, roughness: 0.30, metalness: 0.12 });
+    const troughMat = new THREE.MeshStandardMaterial({ color: 0x24471c, roughness: 0.85 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xe6b64c, roughness: 0.24, metalness: 0.82 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe6edf2, roughness: 0.16, metalness: 0.92 });
+    const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x1e1918, roughness: 0.55, metalness: 0.62 });
+    const strawMat = new THREE.MeshStandardMaterial({ map: createStrawTexture(), roughness: 0.78, metalness: 0.04 });
+    const eggMat = new THREE.MeshStandardMaterial({ color: 0xfff8eb, roughness: 0.26, metalness: 0.03 });
+
+    const farmBackdropTex = createBarnyardBackdropTexture();
+    const xmasBackdropTex = createChristmasBackdropTexture();
+    const farmMarqueeTex = createMarqueeTexture();
+    const xmasMarqueeTex = createChristmasMarqueeTexture();
+
+    const cabinetGroup = new THREE.Group();
+    scene.add(cabinetGroup);
+
+    // --- 4A. Playfield Backboard & Cabinet Side Housing ---
+    const backboardGeo = new THREE.PlaneGeometry(FIELD_HALF_W * 2, FIELD_HALF_H * 2);
+    const backboardMat = new THREE.MeshStandardMaterial({
+      map: farmBackdropTex,
+      roughness: 0.72,
+      metalness: 0.02
+    });
+    const backboardMesh = new THREE.Mesh(backboardGeo, backboardMat);
+    backboardMesh.receiveShadow = true;
+    cabinetGroup.add(backboardMesh);
+
+    // Cabinet Back Shell
+    const rearBox = new THREE.Mesh(new THREE.BoxGeometry(13.8, 22.8, 1.4), darkRedMat);
+    rearBox.position.set(0, 0.7, -0.75);
+    cabinetGroup.add(rearBox);
+
+    // Left & Right Red Cabinet Walls + Yellow T-Molding Strips
+    [-1, 1].forEach((side) => {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.85, 19.6, 2.2), redWoodMat);
+      wall.position.set(side * (FIELD_HALF_W + 0.425), 0.1, 0.75);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      cabinetGroup.add(wall);
+
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.22, 19.7, 0.24), yellowTrimMat);
+      trim.position.set(side * (FIELD_HALF_W + 0.12), 0.1, 1.88);
+      cabinetGroup.add(trim);
+
+      const outerTrim = new THREE.Mesh(new THREE.BoxGeometry(0.18, 22.6, 0.26), yellowTrimMat);
+      outerTrim.position.set(side * 6.86, 0.7, 1.92);
+      cabinetGroup.add(outerTrim);
+    });
+
+    // Top Hen-Loft Interior Valance Strip
+    const valance = new THREE.Mesh(new THREE.BoxGeometry(FIELD_HALF_W * 2, 0.35, 1.5), yellowTrimMat);
+    valance.position.set(0, 7.9, 0.75);
+    cabinetGroup.add(valance);
+
+    // Bottom Return Trough & Brass Drain Grille
+    const troughBase = new THREE.Mesh(
+      new THREE.BoxGeometry(FIELD_HALF_W * 2, 0.65, 1.45),
+      troughMat
+    );
+    troughBase.position.set(0, -7.82, 0.65);
+    troughBase.receiveShadow = true;
+    cabinetGroup.add(troughBase);
+
+    const drainGrille = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.14, 0.9), brassMat);
+    drainGrille.position.set(0, -7.48, 0.55);
+    cabinetGroup.add(drainGrille);
+
+    // --- 4B. Top Marquee Hood & 22 Chasing Carnival Lightbulbs ---
+    const marqueeBox = new THREE.Mesh(new THREE.BoxGeometry(13.8, 2.35, 2.55), redWoodMat);
+    marqueeBox.position.set(0, 11.0, 0.95);
+    cabinetGroup.add(marqueeBox);
+
+    const marqueeFrame = new THREE.Mesh(new THREE.BoxGeometry(13.2, 1.95, 0.22), yellowTrimMat);
+    marqueeFrame.position.set(0, 11.0, 2.18);
+    cabinetGroup.add(marqueeFrame);
+
+    const marqueeSignMat = new THREE.MeshStandardMaterial({
+      map: farmMarqueeTex,
+      emissiveMap: farmMarqueeTex,
+      emissive: new THREE.Color(0xffd27d),
+      emissiveIntensity: 0.62,
+      roughness: 0.25
+    });
+    const marqueeSign = new THREE.Mesh(new THREE.PlaneGeometry(12.5, 1.55), marqueeSignMat);
+    marqueeSign.position.set(0, 11.0, 2.31);
+    cabinetGroup.add(marqueeSign);
+
+    // Carnival Perimeter Bulbs
+    const marqueeBulbs = [];
+    const bulbGeo = new THREE.SphereGeometry(0.125, 12, 12);
+    const bulbPositions = [];
+    for (let i = 0; i < 9; i++) bulbPositions.push([-5.9 + i * 1.475, 11.90]);
+    bulbPositions.push([6.35, 11.45], [6.35, 10.55]);
+    for (let i = 8; i >= 0; i--) bulbPositions.push([-5.9 + i * 1.475, 10.10]);
+    bulbPositions.push([-6.35, 10.55], [-6.35, 11.45]);
+
+    bulbPositions.forEach(([bx, by], idx) => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xfff3c4,
+        emissive: idx % 2 === 0 ? 0xffbb33 : 0xff5522,
+        emissiveIntensity: 0.9,
+        roughness: 0.2
+      });
+      const bulb = new THREE.Mesh(bulbGeo, mat);
+      bulb.position.set(bx, by, 2.32);
+      cabinetGroup.add(bulb);
+      marqueeBulbs.push({ mesh: bulb, mat, idx });
+    });
+
+    // --- 4C. Recessed Triple 7-Segment LED Scoreboard (HIGH | TIME | SCORE) ---
+    const ledPanelHousing = new THREE.Mesh(new THREE.BoxGeometry(13.6, 1.75, 2.05), darkMetalMat);
+    ledPanelHousing.position.set(0, 8.95, 0.85);
+    cabinetGroup.add(ledPanelHousing);
+
+    const ledDividerTrim = new THREE.Mesh(new THREE.BoxGeometry(13.7, 0.18, 2.22), yellowTrimMat);
+    ledDividerTrim.position.set(0, 8.05, 0.95);
+    cabinetGroup.add(ledDividerTrim);
+
+    const highDisplay = new SevenSegmentDisplay('HIGH SCORE', 3, '#ff2f22');
+    const timeDisplay = new SevenSegmentDisplay('TIME LEFT', 2, '#ff9f1c');
+    const scoreDisplay = new SevenSegmentDisplay('EGGS CAUGHT', 3, '#ff2f22');
+
+    function makeLedMesh(display, x, w = 3.25, h = 1.32) {
+      const mat = new THREE.MeshBasicMaterial({ map: display.texture });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      mesh.position.set(x, 8.96, 1.90);
+      cabinetGroup.add(mesh);
+      return mesh;
+    }
+    makeLedMesh(highDisplay, -4.05);
+    makeLedMesh(timeDisplay, 0.0, 3.05, 1.36);
+    makeLedMesh(scoreDisplay, 4.05);
+
+    // --- 4D. Staggered 11-Row Brass Nail Matrix & Side-Wall Deflectors ---
+    const nails = []; // { x, y, r, headMesh, flash }
+    const deflectors = []; // line segments { ax, ay, bx, by }
+
+    const nailShaftGeo = new THREE.CylinderGeometry(0.068, 0.068, 0.95, 12);
+    nailShaftGeo.rotateX(Math.PI / 2);
+    const nailHeadGeo = new THREE.CylinderGeometry(0.105, 0.095, 0.08, 14);
+    nailHeadGeo.rotateX(Math.PI / 2);
+
+    for (let row = 0; row < NAIL_ROWS; row++) {
+      const y = NAIL_TOP_Y - row * NAIL_DY;
+      const isEven = row % 2 === 0;
+
+      if (isEven) {
+        // 9 interior nails on even rows + left/right triangular side-wall deflectors
+        for (let k = -4; k <= 4; k++) {
+          addNail(k * NAIL_DX, y, row / (NAIL_ROWS - 1));
+        }
+        addSideDeflector(-1, y);
+        addSideDeflector(1, y);
+      } else {
+        // 10 staggered nails on odd rows
+        for (let k = -5; k <= 4; k++) {
+          addNail((k + 0.5) * NAIL_DX, y, row / (NAIL_ROWS - 1));
+        }
+      }
+    }
+
+    function addNail(x, y, rowNorm) {
+      const shaft = new THREE.Mesh(nailShaftGeo, brassMat);
+      shaft.position.set(x, y, 0.46);
+      shaft.castShadow = true;
+      cabinetGroup.add(shaft);
+
+      const head = new THREE.Mesh(nailHeadGeo, brassMat);
+      head.position.set(x, y, 0.94);
+      cabinetGroup.add(head);
+
+      nails.push({ x, y, r: NAIL_RADIUS, rowNorm });
+    }
+
+    function addSideDeflector(side, y) {
+      // Triangular wedge jutting inward from x = side * 6.0 to x = side * 5.38
+      const wallX = side * FIELD_HALF_W;
+      const tipX = side * (FIELD_HALF_W - 0.62);
+      const halfH = 0.36;
+
+      const shape = new THREE.Shape();
+      shape.moveTo(wallX, y + halfH);
+      shape.lineTo(tipX, y);
+      shape.lineTo(wallX, y - halfH);
+      shape.closePath();
+
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.92, bevelEnabled: false });
+      const wedge = new THREE.Mesh(geo, deflectorMat);
+      wedge.position.z = 0.02;
+      wedge.castShadow = true;
+      wedge.receiveShadow = true;
+      cabinetGroup.add(wedge);
+
+      // Brass cap pin on tip of deflector
+      const cap = new THREE.Mesh(nailHeadGeo, brassMat);
+      cap.position.set(tipX, y, 0.94);
+      cabinetGroup.add(cap);
+
+      deflectors.push(
+        { ax: wallX, ay: y + halfH, bx: tipX, by: y, r: 0.03 },
+        { ax: tipX, ay: y, bx: wallX, by: y - halfH, r: 0.03 }
+      );
+    }
+
+    // --- 4E. Motorized Top Rail & 3D Sculpted Mechanical Hen ---
+    const henRailRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.085, 0.085, FIELD_HALF_W * 2, 14),
+      chromeMat
+    );
+    henRailRod.rotation.z = Math.PI / 2;
+    henRailRod.position.set(0, HEN_RAIL_Y + 0.55, EGG_Z);
+    cabinetGroup.add(henRailRod);
+
+    const henBelt = new THREE.Mesh(
+      new THREE.BoxGeometry(11.1, 0.07, 0.14),
+      darkMetalMat
+    );
+    henBelt.position.set(0, HEN_RAIL_Y + 0.82, EGG_Z - 0.15);
+    cabinetGroup.add(henBelt);
+
+    const henPulleys = [];
+    [-5.45, 5.45].forEach((px) => {
+      const pulley = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.18, 16), brassMat);
+      pulley.rotation.x = Math.PI / 2;
+      pulley.position.set(px, HEN_RAIL_Y + 0.68, EGG_Z - 0.15);
+      cabinetGroup.add(pulley);
+      henPulleys.push(pulley);
+    });
+
+    function buildMechanicalHen() {
+      const root = new THREE.Group();
+
+      // Brass trolley bracket riding the top chrome rod
+      const trolley = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.34, 0.38), brassMat);
+      trolley.position.set(0, 0.55, 0);
+      root.add(trolley);
+
+      const hanger = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.5, 10), chromeMat);
+      hanger.position.set(0, 0.28, 0);
+      root.add(hanger);
+
+      // Articulated Hen Body Group (bobs/squats when laying!)
+      const bodyGroup = new THREE.Group();
+      root.add(bodyGroup);
+
+      const featherMat = new THREE.MeshStandardMaterial({ color: 0xfff7e8, roughness: 0.42 });
+      const combMat = new THREE.MeshStandardMaterial({ color: 0xd9211b, roughness: 0.35 });
+      const beakMat = new THREE.MeshStandardMaterial({ color: 0xf59b1b, roughness: 0.3 });
+
+      // Plump hen body
+      const torso = new THREE.Mesh(new THREE.SphereGeometry(0.56, 20, 16), featherMat);
+      torso.scale.set(1.18, 0.96, 0.88);
+      torso.castShadow = true;
+      bodyGroup.add(torso);
+
+      // Tail feathers fan (left & right symmetrical fan at top-back so hen faces player!)
+      for (let i = -2; i <= 2; i++) {
+        const tf = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.52, 8), featherMat);
+        tf.position.set(i * 0.13, 0.36, -0.34);
+        tf.rotation.z = -i * 0.22;
+        tf.rotation.x = -0.35;
+        bodyGroup.add(tf);
+      }
+
+      // Left & Right Articulated Flapping Wings on Brass Rivets
+      const leftWingPivot = new THREE.Group();
+      leftWingPivot.position.set(-0.56, 0.08, 0.05);
+      const leftWing = new THREE.Mesh(new THREE.SphereGeometry(0.36, 14, 12), featherMat);
+      leftWing.scale.set(0.38, 0.92, 0.72);
+      leftWing.position.set(-0.08, -0.14, 0);
+      leftWingPivot.add(leftWing);
+      bodyGroup.add(leftWingPivot);
+
+      const rightWingPivot = new THREE.Group();
+      rightWingPivot.position.set(0.56, 0.08, 0.05);
+      const rightWing = new THREE.Mesh(new THREE.SphereGeometry(0.36, 14, 12), featherMat);
+      rightWing.scale.set(0.38, 0.92, 0.72);
+      rightWing.position.set(0.08, -0.14, 0);
+      rightWingPivot.add(rightWing);
+      bodyGroup.add(rightWingPivot);
+
+      // Head & Neck facing forward toward the glass
+      const headGroup = new THREE.Group();
+      headGroup.position.set(0, 0.48, 0.30);
+      bodyGroup.add(headGroup);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.33, 18, 16), featherMat);
+      head.castShadow = true;
+      headGroup.add(head);
+
+      // 3-lobed bright red comb on crown
+      [-0.10, 0.02, 0.13].forEach((cz, idx) => {
+        const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.11 + (idx === 1 ? 0.03 : 0), 12, 10), combMat);
+        lobe.scale.set(0.48, 1.25, 0.9);
+        lobe.position.set(0, 0.33, cz - 0.03);
+        headGroup.add(lobe);
+      });
+
+      // Orange Beak & Red Wattle
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.28, 10), beakMat);
+      beak.rotation.x = Math.PI * 0.56;
+      beak.position.set(0, -0.02, 0.36);
+      headGroup.add(beak);
+
+      const wattle = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), combMat);
+      wattle.scale.set(0.7, 1.3, 0.7);
+      wattle.position.set(0, -0.17, 0.27);
+      headGroup.add(wattle);
+
+      // Expressive glossy black arcade eyes
+      const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 });
+      [-0.16, 0.16].forEach((ex) => {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), eyeMat);
+        eye.position.set(ex, 0.07, 0.26);
+        headGroup.add(eye);
+      });
+
+      return { root, bodyGroup, headGroup, leftWingPivot, rightWingPivot };
+    }
+
+    const henVisual = buildMechanicalHen();
+    henVisual.root.position.set(0, HEN_RAIL_Y, EGG_Z + 0.04);
+    cabinetGroup.add(henVisual.root);
+
+    function buildSantaSleigh() {
+      const root = new THREE.Group();
+
+      // Brass trolley & twin chrome hanger rods riding top rail
+      const trolley = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.34, 0.38), brassMat);
+      trolley.position.set(0, 0.55, 0);
+      root.add(trolley);
+
+      [-0.24, 0.24].forEach((hx) => {
+        const hanger = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.52, 10), chromeMat);
+        hanger.position.set(hx, 0.28, -0.05);
+        root.add(hanger);
+      });
+
+      const bodyGroup = new THREE.Group();
+      root.add(bodyGroup);
+
+      const sleighRedMat = new THREE.MeshStandardMaterial({ color: 0xc81d18, roughness: 0.32, metalness: 0.08 });
+      const furWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfbfcff, roughness: 0.88 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xffcfa8, roughness: 0.45 });
+      const mittenMat = new THREE.MeshStandardMaterial({ color: 0x1a6b35, roughness: 0.5 });
+
+      // Miniature Holiday Sleigh Cradle & Gold Trim
+      const sleighTub = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.44, 0.78), sleighRedMat);
+      sleighTub.position.set(0, -0.22, 0);
+      sleighTub.castShadow = true;
+      bodyGroup.add(sleighTub);
+
+      const sleighTrim = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.08, 0.84), brassMat);
+      sleighTrim.position.set(0, 0.0, 0);
+      bodyGroup.add(sleighTrim);
+
+      // Twin Curled Brushed-Gold Sleigh Runners underneath
+      [-0.44, 0.44].forEach((rx) => {
+        const runner = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.07, 0.96), brassMat);
+        runner.position.set(rx, -0.50, 0.04);
+        bodyGroup.add(runner);
+
+        const curl = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.04, 10, 16, Math.PI * 1.1), brassMat);
+        curl.rotation.y = Math.PI / 2;
+        curl.position.set(rx, -0.38, 0.50);
+        bodyGroup.add(curl);
+      });
+
+      // Santa Torso seated in sleigh
+      const coat = new THREE.Mesh(new THREE.SphereGeometry(0.46, 18, 16), sleighRedMat);
+      coat.scale.set(1.08, 0.96, 0.85);
+      coat.position.set(0, 0.16, 0.02);
+      coat.castShadow = true;
+      bodyGroup.add(coat);
+
+      const furStrip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.52, 0.12), furWhiteMat);
+      furStrip.position.set(0, 0.18, 0.36);
+      bodyGroup.add(furStrip);
+
+      const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.46, 0.11, 18), darkMetalMat);
+      belt.scale.set(1.05, 1, 0.85);
+      belt.position.set(0, 0.08, 0.02);
+      bodyGroup.add(belt);
+
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.08), brassMat);
+      buckle.position.set(0, 0.08, 0.42);
+      bodyGroup.add(buckle);
+
+      // Articulated Waving Santa Arms with White Cuffs & Green Mittens
+      const leftArmPivot = new THREE.Group();
+      leftArmPivot.position.set(-0.46, 0.28, 0.08);
+      const leftSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.13, 0.36, 12), sleighRedMat);
+      leftSleeve.rotation.z = 0.55;
+      leftSleeve.position.set(-0.14, -0.06, 0.04);
+      leftArmPivot.add(leftSleeve);
+      const leftMitten = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), mittenMat);
+      leftMitten.position.set(-0.28, -0.14, 0.06);
+      leftArmPivot.add(leftMitten);
+      bodyGroup.add(leftArmPivot);
+
+      const rightArmPivot = new THREE.Group();
+      rightArmPivot.position.set(0.46, 0.28, 0.08);
+      const rightSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.13, 0.36, 12), sleighRedMat);
+      rightSleeve.rotation.z = -0.55;
+      rightSleeve.position.set(0.14, -0.06, 0.04);
+      rightArmPivot.add(rightSleeve);
+      const rightMitten = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), mittenMat);
+      rightMitten.position.set(0.28, -0.14, 0.06);
+      rightArmPivot.add(rightMitten);
+      bodyGroup.add(rightArmPivot);
+
+      // Santa Head, Rosy Face, Fluffy White Beard & Pom-Pom Hat
+      const headGroup = new THREE.Group();
+      headGroup.position.set(0, 0.62, 0.10);
+      bodyGroup.add(headGroup);
+
+      const face = new THREE.Mesh(new THREE.SphereGeometry(0.29, 18, 16), skinMat);
+      face.castShadow = true;
+      headGroup.add(face);
+
+      // Fluffy sculpted white beard & mustache
+      const beard = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 14), furWhiteMat);
+      beard.scale.set(1.06, 1.05, 0.78);
+      beard.position.set(0, -0.14, 0.14);
+      headGroup.add(beard);
+
+      [-0.09, 0.09].forEach((mx) => {
+        const stache = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 10), furWhiteMat);
+        stache.scale.set(1.3, 0.68, 0.8);
+        stache.position.set(mx, -0.04, 0.28);
+        headGroup.add(stache);
+      });
+
+      const nose = new THREE.Mesh(
+        new THREE.SphereGeometry(0.065, 10, 10),
+        new THREE.MeshStandardMaterial({ color: 0xf28d79, roughness: 0.35 })
+      );
+      nose.position.set(0, 0.02, 0.30);
+      headGroup.add(nose);
+
+      const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 });
+      [-0.11, 0.11].forEach((ex) => {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), eyeMat);
+        eye.position.set(ex, 0.08, 0.26);
+        headGroup.add(eye);
+      });
+
+      // Red Santa Hat with Fluffy White Brim & Pom-Pom
+      const hatBrim = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.085, 12, 24), furWhiteMat);
+      hatBrim.rotation.x = Math.PI / 2 - 0.15;
+      hatBrim.position.set(0, 0.18, 0.01);
+      headGroup.add(hatBrim);
+
+      const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.48, 16), sleighRedMat);
+      hatCone.position.set(0.06, 0.40, -0.02);
+      hatCone.rotation.z = -0.32;
+      headGroup.add(hatCone);
+
+      const pomPom = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 12), furWhiteMat);
+      pomPom.position.set(0.21, 0.61, -0.03);
+      headGroup.add(pomPom);
+
+      return { root, bodyGroup, headGroup, leftArmPivot, rightArmPivot };
+    }
+
+    const santaVisual = buildSantaSleigh();
+    santaVisual.root.position.set(0, HEN_RAIL_Y, EGG_Z + 0.04);
+    cabinetGroup.add(santaVisual.root);
+
+    // --- 4F. Bottom Steel Cable Rail & Woven Straw Nest ---
+    const nestRailRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.075, 0.075, FIELD_HALF_W * 2, 14),
+      chromeMat
+    );
+    nestRailRod.rotation.z = Math.PI / 2;
+    nestRailRod.position.set(0, NEST_BASE_Y - 0.88, EGG_Z - 0.08);
+    cabinetGroup.add(nestRailRod);
+
+    function buildWovenStrawNest() {
+      const carriage = new THREE.Group();
+
+      // Sliding brass rail block (stays on rail while basket compresses on spring)
+      const sliderBlock = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.28, 0.46), brassMat);
+      sliderBlock.position.set(0, -0.88, -0.08);
+      carriage.add(sliderBlock);
+
+      // Coiled brass spring mount
+      const springMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.28, 0.42, 14),
+        chromeMat
+      );
+      springMesh.position.set(0, -0.62, 0);
+      carriage.add(springMesh);
+
+      // Spring-suspended catcher root (holds both Farm Straw Basket & Christmas Velvet Toy Sack)
+      const basketGroup = new THREE.Group();
+      carriage.add(basketGroup);
+
+      // --- A. Farm Mode: Woven Straw Basket ---
+      const farmBasketSubgroup = new THREE.Group();
+      basketGroup.add(farmBasketSubgroup);
+
+      const rimGeo = new THREE.TorusGeometry(NEST_RIM_OFFSET_X, NEST_RIM_RADIUS, 16, 40);
+      rimGeo.rotateX(Math.PI / 2);
+      const rimMesh = new THREE.Mesh(rimGeo, strawMat);
+      rimMesh.position.set(0, NEST_RIM_OFFSET_Y, 0);
+      rimMesh.castShadow = true;
+      rimMesh.receiveShadow = true;
+      farmBasketSubgroup.add(rimMesh);
+
+      const wallGeo = new THREE.CylinderGeometry(
+        NEST_RIM_OFFSET_X + 0.04,
+        0.76,
+        0.80,
+        32,
+        1,
+        true
+      );
+      const outerStrawMat = strawMat.clone();
+      outerStrawMat.side = THREE.DoubleSide;
+      const wallMesh = new THREE.Mesh(wallGeo, outerStrawMat);
+      wallMesh.position.set(0, -0.26, 0);
+      wallMesh.castShadow = true;
+      farmBasketSubgroup.add(wallMesh);
+
+      const chuteMat = new THREE.MeshStandardMaterial({
+        color: 0x150a04,
+        emissive: 0xffaa22,
+        emissiveIntensity: 0.0,
+        roughness: 0.9
+      });
+      const chuteDisk = new THREE.Mesh(new THREE.CircleGeometry(0.84, 28), chuteMat);
+      chuteDisk.rotation.x = -Math.PI / 2;
+      chuteDisk.position.set(0, -0.46, 0);
+      basketGroup.add(chuteDisk);
+
+      const wispMat = new THREE.MeshStandardMaterial({ color: 0xf2c252, roughness: 0.6 });
+      for (let i = 0; i < 18; i++) {
+        const ang = (i / 18) * Math.PI * 2;
+        const wisp = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.04, 0.28), wispMat);
+        wisp.position.set(
+          Math.cos(ang) * (NEST_RIM_OFFSET_X + 0.11),
+          NEST_RIM_OFFSET_Y + 0.04,
+          Math.sin(ang) * (NEST_RIM_OFFSET_X + 0.11)
+        );
+        wisp.rotation.y = -ang + 0.4;
+        wisp.rotation.x = 0.25;
+        farmBasketSubgroup.add(wisp);
+      }
+
+      // --- B. Christmas Mode: Red Velvet Santa Toy Sack with Fluffy White Fur & Gold Cord ---
+      const xmasSackSubgroup = new THREE.Group();
+      basketGroup.add(xmasSackSubgroup);
+
+      const velvetMat = new THREE.MeshStandardMaterial({
+        color: 0xb91814,
+        roughness: 0.86,
+        metalness: 0.02,
+        side: THREE.DoubleSide
+      });
+      const furTrimMat = new THREE.MeshStandardMaterial({
+        color: 0xfafcff,
+        roughness: 0.92,
+        metalness: 0.0
+      });
+
+      // Plump gathered velvet bag profile (open top, rounded stuffed belly)
+      const sackPts = [
+        new THREE.Vector2(0.76, -0.68),
+        new THREE.Vector2(1.06, -0.52),
+        new THREE.Vector2(1.18, -0.28),
+        new THREE.Vector2(1.04, -0.05),
+        new THREE.Vector2(NEST_RIM_OFFSET_X + 0.03, NEST_RIM_OFFSET_Y)
+      ];
+      const sackBody = new THREE.Mesh(new THREE.LatheGeometry(sackPts, 32), velvetMat);
+      sackBody.castShadow = true;
+      sackBody.receiveShadow = true;
+      xmasSackSubgroup.add(sackBody);
+
+      // Fluffy snow-white fur collar rim
+      const furCollar = new THREE.Mesh(
+        new THREE.TorusGeometry(NEST_RIM_OFFSET_X, NEST_RIM_RADIUS * 1.05, 18, 40),
+        furTrimMat
+      );
+      furCollar.rotation.x = Math.PI / 2;
+      furCollar.position.set(0, NEST_RIM_OFFSET_Y, 0);
+      furCollar.castShadow = true;
+      xmasSackSubgroup.add(furCollar);
+
+      // Soft fleece puffs around the fur collar for cozy texture
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2;
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 10), furTrimMat);
+        puff.position.set(
+          Math.cos(ang) * (NEST_RIM_OFFSET_X + 0.07),
+          NEST_RIM_OFFSET_Y + 0.02,
+          Math.sin(ang) * (NEST_RIM_OFFSET_X + 0.07)
+        );
+        xmasSackSubgroup.add(puff);
+      }
+
+      // Brushed-gold drawstring cord & front decorative pom-pom tassels
+      const goldCord = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.048, 12, 36), brassMat);
+      goldCord.rotation.x = Math.PI / 2;
+      goldCord.position.set(0, -0.05, 0);
+      xmasSackSubgroup.add(goldCord);
+
+      [-0.10, 0.10].forEach((tx, idx) => {
+        const cordDrop = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.28, 8), brassMat);
+        cordDrop.position.set(0.55 + tx, -0.19, 0.96);
+        cordDrop.rotation.z = idx === 0 ? -0.18 : 0.22;
+        xmasSackSubgroup.add(cordDrop);
+
+        const tassel = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), furTrimMat);
+        tassel.position.set(0.55 + tx * 1.4, -0.33, 0.98);
+        xmasSackSubgroup.add(tassel);
+      });
+
+      return { carriage, basketGroup, springMesh, chuteMat, farmBasketSubgroup, xmasSackSubgroup };
+    }
+
+    const nestVisual = buildWovenStrawNest();
+    nestVisual.carriage.position.set(0, NEST_BASE_Y, EGG_Z);
+    cabinetGroup.add(nestVisual.carriage);
+
+    // --- 4G. Front Protective Glass Sheet (Subtle Diagonal Specular Glare) ---
+    const glassMat = new THREE.MeshBasicMaterial({
+      map: createGlassReflectionTexture(),
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const glassPlane = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_HALF_W * 2, FIELD_HALF_H * 2), glassMat);
+    glassPlane.position.set(0, 0, 1.48);
+    cabinetGroup.add(glassPlane);
+
+    // --- 4H. Angled Lower 3D Arcade Control Deck (Spinner Knob, Start Button, Coin Slot, SFX Switch) ---
+    const deckGroup = new THREE.Group();
+    deckGroup.position.set(0, -9.35, 2.35);
+    deckGroup.rotation.x = 0.36; // Tilted ergonomically toward player
+    cabinetGroup.add(deckGroup);
+
+    const deckBase = new THREE.Mesh(new THREE.BoxGeometry(13.6, 1.55, 2.75), redWoodMat);
+    deckBase.position.set(0, -0.35, 0);
+    cabinetGroup.add(
+      (() => {
+        const apron = new THREE.Mesh(new THREE.BoxGeometry(13.6, 2.4, 2.2), darkRedMat);
+        apron.position.set(0, -10.35, 1.25);
+        return apron;
+      })()
+    );
+    deckGroup.add(deckBase);
+
+    function createControlDeckTexture() {
+      const c = document.createElement('canvas');
+      c.width = 1024;
+      c.height = 192;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#181414';
+      ctx.fillRect(0, 0, c.width, c.height);
+
+      // Subtle pinstripe border
+      ctx.strokeStyle = 'rgba(248, 197, 55, 0.55)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(10, 10, c.width - 20, c.height - 20);
+
+      ctx.fillStyle = '#f7d574';
+      ctx.font = '800 18.5px "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('SFX ON/OFF', 114, 166);
+      ctx.fillText('FARM / XMAS', 280, 166);
+      ctx.fillText('◄ STEER', 402, 166);
+      ctx.fillText('WHEEL ►', 622, 166);
+      ctx.fillText('START', 784, 166);
+      ctx.fillText('25¢ COIN', 914, 166);
+
+      ctx.font = '800 13.5px "Trebuchet MS", sans-serif';
+      ctx.fillStyle = '#e5c473';
+      ctx.fillText('FARM', 222, 102);
+      ctx.fillText('XMAS', 338, 102);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    const controlPlate = new THREE.Mesh(
+      new THREE.BoxGeometry(12.6, 0.16, 2.35),
+      [
+        darkMetalMat,
+        darkMetalMat,
+        new THREE.MeshStandardMaterial({ map: createControlDeckTexture(), roughness: 0.52, metalness: 0.35 }),
+        darkMetalMat,
+        darkMetalMat,
+        darkMetalMat
+      ]
+    );
+    controlPlate.position.set(0, 0.45, 0);
+    deckGroup.add(controlPlate);
+
+    const deckFrontLip = new THREE.Mesh(new THREE.BoxGeometry(13.7, 0.26, 0.24), yellowTrimMat);
+    deckFrontLip.position.set(0, 0.44, 1.32);
+    deckGroup.add(deckFrontLip);
+
+    // 1. Center 3D Arcade Steering Wheel
+    const steeringMount = new THREE.Group();
+    steeringMount.position.set(0, 0.53, -0.08);
+    deckGroup.add(steeringMount);
+
+    const wheelBaseCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.58, 0.14, 24), brassMat);
+    wheelBaseCollar.position.y = 0.07;
+    steeringMount.add(wheelBaseCollar);
+
+    // Angled steering column pointing upward & forward toward the player
+    const wheelColumn = new THREE.Group();
+    wheelColumn.position.set(0, 0.12, 0);
+    wheelColumn.rotation.x = -0.84;
+    steeringMount.add(wheelColumn);
+
+    const wheelShaftHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.28, 0.42, 20), darkMetalMat);
+    wheelShaftHousing.rotation.x = Math.PI / 2;
+    wheelShaftHousing.position.z = 0.20;
+    wheelColumn.add(wheelShaftHousing);
+
+    const wheelShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.58, 16), chromeMat);
+    wheelShaft.rotation.x = Math.PI / 2;
+    wheelShaft.position.z = 0.30;
+    wheelColumn.add(wheelShaft);
+
+    // Rotating 3-spoke Arcade Steering Wheel
+    const steeringWheelRotor = new THREE.Group();
+    steeringWheelRotor.position.z = 0.58;
+    wheelColumn.add(steeringWheelRotor);
+
+    const wheelGripMat = new THREE.MeshStandardMaterial({
+      color: 0xc9221d,
+      roughness: 0.32,
+      metalness: 0.12
+    });
+    const wheelRing = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.13, 18, 48), wheelGripMat);
+    wheelRing.castShadow = true;
+    steeringWheelRotor.add(wheelRing);
+
+    // Golden-yellow / snowy-white 12-o'clock top center stripe on the steering wheel rim
+    const wheelMarkerMat = new THREE.MeshStandardMaterial({ color: 0xf5bf2b, roughness: 0.28, metalness: 0.1 });
+    const topMarker = new THREE.Mesh(
+      new THREE.TorusGeometry(0.88, 0.138, 14, 14, 0.34),
+      wheelMarkerMat
+    );
+    topMarker.rotation.z = Math.PI * 0.5 - 0.17;
+    steeringWheelRotor.add(topMarker);
+
+    // 3 polished chrome spokes (left, right, bottom T/Y sport arcade layout)
+    [-0.28, Math.PI + 0.28, -Math.PI * 0.5].forEach((ang) => {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.13, 0.07), chromeMat);
+      spoke.position.set(Math.cos(ang) * 0.44, Math.sin(ang) * 0.44, -0.02);
+      spoke.rotation.z = ang;
+      spoke.castShadow = true;
+      steeringWheelRotor.add(spoke);
+    });
+
+    // Center Chrome Hub & Horn Cap
+    const wheelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.29, 0.14, 24), chromeMat);
+    wheelHub.rotation.x = Math.PI / 2;
+    steeringWheelRotor.add(wheelHub);
+
+    const hornCap = new THREE.Mesh(new THREE.SphereGeometry(0.18, 18, 12), yellowTrimMat);
+    hornCap.scale.set(1, 1, 0.45);
+    hornCap.position.z = 0.06;
+    steeringWheelRotor.add(hornCap);
+
+    // 2. Right Illuminated Arcade START Push-Button & 25¢ Coin Slot (Raycast clickable!)
+    const interactiveMeshes = [];
+    const hitPadMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+
+    const startBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.62, 0.16, 24), darkMetalMat);
+    startBezel.position.set(3.35, 0.55, 0.15);
+    startBezel.userData.action = 'start';
+    deckGroup.add(startBezel);
+    interactiveMeshes.push(startBezel);
+
+    const startButtonMat = new THREE.MeshStandardMaterial({
+      color: 0x2ee653,
+      emissive: 0x1fb83e,
+      emissiveIntensity: 0.9,
+      roughness: 0.22
+    });
+    const startButtonCap = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.46, 0.28, 24), startButtonMat);
+    startButtonCap.position.set(3.35, 0.69, 0.15);
+    startButtonCap.userData.action = 'start';
+    deckGroup.add(startButtonCap);
+    interactiveMeshes.push(startButtonCap);
+
+    // Chrome Coin Return Mech
+    const coinPlate = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 1.15), chromeMat);
+    coinPlate.position.set(4.95, 0.56, 0.15);
+    coinPlate.userData.action = 'start';
+    deckGroup.add(coinPlate);
+    interactiveMeshes.push(coinPlate);
+
+    const coinSlotReject = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.28, 0.36),
+      new THREE.MeshStandardMaterial({ color: 0xff4522, emissive: 0x991808, emissiveIntensity: 0.55 })
+    );
+    coinSlotReject.position.set(4.95, 0.64, 0.32);
+    coinSlotReject.userData.action = 'start';
+    deckGroup.add(coinSlotReject);
+    interactiveMeshes.push(coinSlotReject);
+
+    // Generous invisible touch/click pad spanning START button & 25¢ Coin Mech
+    const startHitPad = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.9, 1.8), hitPadMat);
+    startHitPad.position.set(4.15, 0.72, 0.22);
+    startHitPad.userData.action = 'start';
+    deckGroup.add(startHitPad);
+    interactiveMeshes.push(startHitPad);
+
+    // 3. Far-Left Mechanical SFX Toggle Bat-Switch (Raycast clickable!)
+    const muteBase = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.14, 18), brassMat);
+    muteBase.position.set(-4.90, 0.55, 0.15);
+    muteBase.userData.action = 'mute';
+    deckGroup.add(muteBase);
+    interactiveMeshes.push(muteBase);
+
+    const muteSwitchPivot = new THREE.Group();
+    muteSwitchPivot.position.set(-4.90, 0.60, 0.15);
+    muteSwitchPivot.rotation.z = -0.42;
+    deckGroup.add(muteSwitchPivot);
+
+    const muteBat = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.04, 0.48, 12), chromeMat);
+    muteBat.position.y = 0.22;
+    muteBat.userData.action = 'mute';
+    muteSwitchPivot.add(muteBat);
+    interactiveMeshes.push(muteBat);
+
+    const muteHitPad = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.9, 1.6), hitPadMat);
+    muteHitPad.position.set(-4.90, 0.72, 0.20);
+    muteHitPad.userData.action = 'mute';
+    deckGroup.add(muteHitPad);
+    interactiveMeshes.push(muteHitPad);
+
+    // 4. Left-Center Physical 3D FARM / XMAS Theme Selector Switch (Raycast clickable + [T] key!)
+    const themeBase = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 0.15, 20), brassMat);
+    themeBase.position.set(-2.85, 0.55, 0.15);
+    themeBase.userData.action = 'theme';
+    deckGroup.add(themeBase);
+    interactiveMeshes.push(themeBase);
+
+    const themeSwitchPivot = new THREE.Group();
+    themeSwitchPivot.position.set(-2.85, 0.61, 0.15);
+    deckGroup.add(themeSwitchPivot);
+
+    const themeBat = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.045, 0.50, 12), chromeMat);
+    themeBat.position.y = 0.23;
+    themeBat.userData.action = 'theme';
+    themeSwitchPivot.add(themeBat);
+    interactiveMeshes.push(themeBat);
+
+    const themeKnobMat = new THREE.MeshStandardMaterial({
+      color: 0xd9231b,
+      emissive: 0x550c08,
+      emissiveIntensity: 0.35,
+      roughness: 0.25
+    });
+    const themeKnobTip = new THREE.Mesh(new THREE.SphereGeometry(0.115, 14, 14), themeKnobMat);
+    themeKnobTip.position.y = 0.49;
+    themeKnobTip.userData.action = 'theme';
+    themeSwitchPivot.add(themeKnobTip);
+    interactiveMeshes.push(themeKnobTip);
+
+    const themeHitPad = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.95, 1.6), hitPadMat);
+    themeHitPad.position.set(-2.85, 0.72, 0.20);
+    themeHitPad.userData.action = 'theme';
+    deckGroup.add(themeHitPad);
+    interactiveMeshes.push(themeHitPad);
+
+    // =========================================================================
+    // 5. FALLING ITEM MESH FACTORY & OBJECT POOLS (EGGS, PRESENTS & GOLDEN BELLS)
+    // =========================================================================
+    const eggPoints = [];
+    for (let i = 0; i <= 20; i++) {
+      const t = (i / 20) * Math.PI;
+      const taper = 1.0 - 0.16 * Math.cos(t);
+      const rx = Math.sin(t) * (EGG_RADIUS * 0.96) * taper;
+      const ry = Math.cos(t) * (EGG_RADIUS * 1.24);
+      eggPoints.push(new THREE.Vector2(Math.max(0.001, rx), ry));
+    }
+    const sharedEggGeo = new THREE.LatheGeometry(eggPoints, 20);
+
+    // Flared Golden Jingle Bell Lathe Geometry
+    const bellPoints = [
+      new THREE.Vector2(0.001, 0.24),
+      new THREE.Vector2(0.11, 0.22),
+      new THREE.Vector2(0.17, 0.13),
+      new THREE.Vector2(0.19, -0.01),
+      new THREE.Vector2(0.265, -0.15),
+      new THREE.Vector2(0.275, -0.18),
+      new THREE.Vector2(0.22, -0.18)
+    ];
+    const sharedBellGeo = new THREE.LatheGeometry(bellPoints, 22);
+    const bellClapperGeo = new THREE.SphereGeometry(0.075, 12, 10);
+    const bellBowLoopGeo = new THREE.TorusGeometry(0.068, 0.024, 8, 14);
+    const bellGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xffd84f,
+      emissive: 0x634106,
+      emissiveIntensity: 0.30,
+      roughness: 0.25,
+      metalness: 0.56
+    });
+    const hollyRibbonMat = new THREE.MeshStandardMaterial({ color: 0xd92019, roughness: 0.38 });
+
+    // Wrapped Christmas Present Geometries & Colorways
+    const giftBoxGeo = new THREE.BoxGeometry(0.40, 0.40, 0.40);
+    const ribbonWrapAGeo = new THREE.BoxGeometry(0.418, 0.418, 0.095);
+    const ribbonWrapBGeo = new THREE.BoxGeometry(0.095, 0.418, 0.418);
+    const giftBowLoopGeo = new THREE.TorusGeometry(0.072, 0.024, 8, 14);
+
+    const PRESENT_STYLES = {
+      present_red: {
+        boxMat: new THREE.MeshStandardMaterial({ color: 0xd4211b, roughness: 0.34 }),
+        ribMat: new THREE.MeshStandardMaterial({ color: 0xfad14b, roughness: 0.25, metalness: 0.35 })
+      },
+      present_green: {
+        boxMat: new THREE.MeshStandardMaterial({ color: 0x1d783a, roughness: 0.36 }),
+        ribMat: new THREE.MeshStandardMaterial({ color: 0xeb2b23, roughness: 0.30, metalness: 0.15 })
+      },
+      present_blue: {
+        boxMat: new THREE.MeshStandardMaterial({ color: 0x205aa8, roughness: 0.34 }),
+        ribMat: new THREE.MeshStandardMaterial({ color: 0xffe680, roughness: 0.25, metalness: 0.35 })
+      }
+    };
+    const XMAS_ITEM_KINDS = ['bell', 'present_red', 'bell', 'present_green', 'present_blue'];
+
+    function createItemMeshByKind(kind) {
+      if (kind === 'egg') {
+        const mesh = new THREE.Mesh(sharedEggGeo, eggMat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        return mesh;
+      }
+
+      if (kind === 'bell') {
+        const grp = new THREE.Group();
+        const skirt = new THREE.Mesh(sharedBellGeo, bellGoldMat);
+        skirt.castShadow = true;
+        skirt.receiveShadow = true;
+        grp.add(skirt);
+
+        const clapper = new THREE.Mesh(bellClapperGeo, brassMat);
+        clapper.position.set(0, -0.19, 0);
+        grp.add(clapper);
+
+        [-0.055, 0.055].forEach((bx, idx) => {
+          const bow = new THREE.Mesh(bellBowLoopGeo, hollyRibbonMat);
+          bow.position.set(bx, 0.24, 0.02);
+          bow.rotation.z = idx === 0 ? 0.45 : -0.45;
+          grp.add(bow);
+        });
+        return grp;
+      }
+
+      // Wrapped Present Box with Crossed Ribbons & Top Bow
+      const style = PRESENT_STYLES[kind] || PRESENT_STYLES.present_red;
+      const grp = new THREE.Group();
+      const box = new THREE.Mesh(giftBoxGeo, style.boxMat);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      grp.add(box);
+
+      const ribA = new THREE.Mesh(ribbonWrapAGeo, style.ribMat);
+      const ribB = new THREE.Mesh(ribbonWrapBGeo, style.ribMat);
+      grp.add(ribA, ribB);
+
+      [-0.058, 0.058].forEach((bx, idx) => {
+        const loop = new THREE.Mesh(giftBowLoopGeo, style.ribMat);
+        loop.position.set(bx, 0.22, 0);
+        loop.rotation.z = idx === 0 ? 0.5 : -0.5;
+        grp.add(loop);
+      });
+      return grp;
+    }
+
+    const activeEggs = [];
+    const itemMeshPools = {
+      egg: [],
+      bell: [],
+      present_red: [],
+      present_green: [],
+      present_blue: []
+    };
+
+    function acquireItemMesh(kind) {
+      const pool = itemMeshPools[kind] || itemMeshPools.egg;
+      let mesh = pool.pop();
+      if (!mesh) {
+        mesh = createItemMeshByKind(kind);
+      }
+      mesh.userData.itemKind = kind;
+      mesh.scale.set(1, 1, 1);
+      mesh.visible = true;
+      cabinetGroup.add(mesh);
+      return mesh;
+    }
+
+    function releaseItemMesh(mesh) {
+      mesh.visible = false;
+      cabinetGroup.remove(mesh);
+      const kind = mesh.userData.itemKind || 'egg';
+      if (itemMeshPools[kind]) itemMeshPools[kind].push(mesh);
+    }
+
+    // =========================================================================
+    // 6. GAME STATE & LED HIGH SCORE PERSISTENCE (PURE CABINET AESTHETIC)
+    // =========================================================================
+    let gameState = 'ATTRACT'; // 'ATTRACT' | 'PLAYING' | 'GRACE' | 'ROUND_OVER'
+    let timeLeft = ROUND_DURATION;
+    let score = 0;
+    let totalEggsLaid = 0;
+    let lastWholeSecond = 60;
+    let newRecordThisRound = false;
+    let recordBlinkTimer = 0;
+
+    // Hen state
+    let henX = 0;
+    let henDir = 1;
+    let henVel = 0;
+    let layTimer = 0.75;
+    let squatAnim = 0;
+    let hasCluckedThisEgg = false;
+    let burstRemaining = 0;
+
+    // Nest state
+    let nestX = 0;
+    let nestVel = 0;
+    let nestSpringY = 0;
+    let nestSpringVel = 0;
+    let nestSensorGlow = 0;
+
+    // Input state
+    let inputMode = 'keyboard'; // 'pointer' | 'keyboard'
+    let pointerTargetX = 0;
+    const keysDown = { left: false, right: false };
+
+    function loadInitialTheme() {
+      try {
+        const saved = localStorage.getItem(THEME_STORAGE_KEY);
+        if (saved === 'farm' || saved === 'xmas') return saved;
+      } catch (_) {}
+      return 'xmas'; // Default to Christmas Mode
+    }
+
+    function loadBestScore(themeKey) {
+      try {
+        const val = parseInt(localStorage.getItem(BEST_SCORE_KEYS[themeKey]) || '0', 10);
+        return Number.isFinite(val) && val >= 0 ? val : 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    function saveBestScore(themeKey, val) {
+      try {
+        localStorage.setItem(BEST_SCORE_KEYS[themeKey], String(val));
+      } catch (_) {}
+    }
+
+    let currentTheme = loadInitialTheme(); // 'xmas' | 'farm'
+    const bestScores = {
+      farm: loadBestScore('farm'),
+      xmas: loadBestScore('xmas')
+    };
+    let highScore = bestScores[currentTheme];
+    timeDisplay.setValue(60, true);
+    scoreDisplay.setValue(0, true);
+
+    function applyTheme(theme) {
+      currentTheme = theme;
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, theme);
+      } catch (_) {}
+
+      const isXmas = theme === 'xmas';
+      document.title = isXmas
+        ? "SANTA'S DROP — 3D Christmas Arcade Machine"
+        : 'EGG CATCHER — 3D Electromechanical Arcade Machine';
+      document.body.style.background = isXmas
+        ? 'radial-gradient(circle at 50% 42%, #13281d 0%, #09130e 58%, #030705 100%)'
+        : 'radial-gradient(circle at 50% 42%, #2a1814 0%, #140b09 58%, #070404 100%)';
+
+      // 1. Cabinet Paint, Molding, Deflectors, Trough & Steering Wheel Trim
+      redWoodMat.color.setHex(isXmas ? 0x16532b : 0xc21e19);
+      darkRedMat.color.setHex(isXmas ? 0x0d331a : 0x7a100c);
+      yellowTrimMat.color.setHex(isXmas ? 0xe8ba48 : 0xf5bf2b);
+      deflectorMat.color.setHex(isXmas ? 0xc42019 : 0xf5bf2b);
+      troughMat.color.setHex(isXmas ? 0x5c1412 : 0x24471c);
+
+      wheelGripMat.color.setHex(isXmas ? 0x1c6e38 : 0xc9221d);
+      wheelMarkerMat.color.setHex(isXmas ? 0xfafcff : 0xf5bf2b);
+
+      // 2. Backdrop Mural & Backlit Marquee Sign
+      backboardMat.map = isXmas ? xmasBackdropTex : farmBackdropTex;
+      backboardMat.needsUpdate = true;
+
+      const mTex = isXmas ? xmasMarqueeTex : farmMarqueeTex;
+      marqueeSignMat.map = mTex;
+      marqueeSignMat.emissiveMap = mTex;
+      marqueeSignMat.needsUpdate = true;
+
+      marqueeBulbs.forEach((b) => {
+        if (isXmas) {
+          const palette = [0xfff2c6, 0xe8382c, 0x2fd466];
+          b.mat.emissive.setHex(palette[b.idx % 3]);
+        } else {
+          b.mat.emissive.setHex(b.idx % 2 === 0 ? 0xffbb33 : 0xff5522);
+        }
+      });
+
+      // 3. Top Mover (Santa Sleigh vs Mechanical Hen) & Bottom Catcher (Velvet Sack vs Straw Nest)
+      santaVisual.root.visible = isXmas;
+      henVisual.root.visible = !isXmas;
+      nestVisual.xmasSackSubgroup.visible = isXmas;
+      nestVisual.farmBasketSubgroup.visible = !isXmas;
+
+      // 4. Physical 3D FARM / XMAS Switch Position & Tip Color
+      themeSwitchPivot.rotation.z = isXmas ? -0.44 : 0.44;
+      themeKnobMat.color.setHex(isXmas ? 0x25c954 : 0xf5bf2b);
+      themeKnobMat.emissive.setHex(isXmas ? 0x0b521e : 0x6e4a06);
+
+      // 5. LED Labels & Per-Theme High Score
+      scoreDisplay.setLabel(isXmas ? 'GIFTS CAUGHT' : 'EGGS CAUGHT');
+      if (gameState === 'PLAYING' || gameState === 'GRACE') {
+        if (score > bestScores[theme]) {
+          bestScores[theme] = score;
+          newRecordThisRound = true;
+          saveBestScore(theme, score);
+        }
+      }
+      highScore = bestScores[theme];
+      highDisplay.setValue(highScore, true, false);
+
+      // 6. Seamlessly Morph Any Mid-Air Falling Items Without Breaking Physics!
+      for (let i = 0; i < activeEggs.length; i++) {
+        const item = activeEggs[i];
+        const targetKind = isXmas ? item.xmasKind : 'egg';
+        if (item.visualKind !== targetKind) {
+          const pos = item.mesh.position.clone();
+          const rot = item.mesh.rotation.clone();
+          const scl = item.mesh.scale.clone();
+          releaseItemMesh(item.mesh);
+          item.mesh = acquireItemMesh(targetKind);
+          item.mesh.position.copy(pos);
+          item.mesh.rotation.copy(rot);
+          item.mesh.scale.copy(scl);
+          item.visualKind = targetKind;
+        }
+      }
+    }
+
+    function toggleTheme() {
+      audio.unlock();
+      audio.playSwitchClick();
+      applyTheme(currentTheme === 'xmas' ? 'farm' : 'xmas');
+    }
+
+    const popupsLayer = document.getElementById('popups-layer');
+
+    // Start & Replay Actions (Triggered directly via 3D Cabinet START / Coin Slot or SPACE)
+    let startButtonDepress = 0;
+
+    function startNewRound() {
+      audio.playCoinStart();
+      startButtonDepress = 1.0;
+
+      while (activeEggs.length > 0) {
+        const e = activeEggs.pop();
+        releaseItemMesh(e.mesh);
+      }
+
+      gameState = 'PLAYING';
+      timeLeft = ROUND_DURATION;
+      lastWholeSecond = 60;
+      score = 0;
+      totalEggsLaid = 0;
+      newRecordThisRound = false;
+      recordBlinkTimer = 0;
+
+      henX = 0;
+      henDir = Math.random() < 0.5 ? -1 : 1;
+      henVel = 0;
+      layTimer = 0.55;
+      squatAnim = 0;
+      hasCluckedThisEgg = false;
+      burstRemaining = 0;
+
+      highScore = bestScores[currentTheme];
+      highDisplay.setValue(highScore, true, false);
+      scoreDisplay.setValue(0, true, false);
+      timeDisplay.setValue(60, true, false);
+    }
+
+    function finishRound() {
+      gameState = 'ROUND_OVER';
+      audio.updateMotor(false, 0);
+
+      if (newRecordThisRound && score > 0) {
+        saveBestScore(currentTheme, highScore);
+        recordBlinkTimer = 2.4;
+        audio.playHighScoreFanfare();
+      }
+    }
+
+    function toggleMute() {
+      audio.unlock();
+      audio.setMuted(!audio.muted);
+      if (!audio.muted) audio.playSwitchClick();
+      muteSwitchPivot.rotation.z = audio.muted ? 0.42 : -0.42;
+    }
+
+    applyTheme(currentTheme);
+
+    // =========================================================================
+    // 7. INPUT HANDLING (RAYCAST POINTER ON PLAYFIELD + 3D DECK + KEYBOARD)
+    // =========================================================================
+    const raycaster = new THREE.Raycaster();
+    const pointerNDC = new THREE.Vector2();
+    const playfieldPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -EGG_Z);
+    const planeHitPoint = new THREE.Vector3();
+
+    function updatePointerFromClient(clientX, clientY) {
+      pointerNDC.x = (clientX / window.innerWidth) * 2 - 1;
+      pointerNDC.y = -(clientY / window.innerHeight) * 2 + 1;
+
+      camTargetOffsetX = pointerNDC.x * 0.85;
+      camTargetOffsetY = pointerNDC.y * 0.30;
+
+      raycaster.setFromCamera(pointerNDC, camera);
+      if (raycaster.ray.intersectPlane(playfieldPlane, planeHitPoint)) {
+        pointerTargetX = THREE.MathUtils.clamp(planeHitPoint.x, -NEST_LIMIT_X, NEST_LIMIT_X);
+        inputMode = 'pointer';
+      }
+    }
+
+    window.addEventListener('pointermove', (e) => {
+      updatePointerFromClient(e.clientX, e.clientY);
+
+      // Update cursor when hovering 3D START button, Coin Mech, Theme switch, or SFX switch
+      const hits = raycaster.intersectObjects(interactiveMeshes, false);
+      let actionable = false;
+      if (hits.length > 0) {
+        const act = hits[0].object.userData.action;
+        if (act === 'mute' || act === 'theme') actionable = true;
+        if (act === 'start' && (gameState === 'ATTRACT' || gameState === 'ROUND_OVER')) actionable = true;
+      }
+      renderer.domElement.style.cursor = actionable ? 'pointer' : 'default';
+    });
+
+    window.addEventListener('pointerdown', (e) => {
+      if (e.target !== renderer.domElement) return;
+
+      audio.unlock();
+      updatePointerFromClient(e.clientX, e.clientY);
+
+      // Check 3D Control Deck Buttons (START, Coin Mech, FARM/XMAS switch, SFX switch)
+      raycaster.setFromCamera(pointerNDC, camera);
+      const hits = raycaster.intersectObjects(interactiveMeshes, false);
+      if (hits.length > 0) {
+        const action = hits[0].object.userData.action;
+        if (action === 'start' && (gameState === 'ATTRACT' || gameState === 'ROUND_OVER')) {
+          startNewRound();
+          return;
+        }
+        if (action === 'theme') {
+          toggleTheme();
+          return;
+        }
+        if (action === 'mute') {
+          toggleMute();
+          return;
+        }
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      audio.unlock();
+
+      if (e.code === 'KeyM') {
+        toggleMute();
+        return;
+      }
+
+      if (e.code === 'KeyT') {
+        toggleTheme();
+        return;
+      }
+
+      if (e.code === 'Space' || e.code === 'Enter') {
+        if (gameState === 'ATTRACT' || gameState === 'ROUND_OVER') {
+          e.preventDefault();
+          startNewRound();
+          return;
+        }
+      }
+
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+        keysDown.left = true;
+        inputMode = 'keyboard';
+      }
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+        keysDown.right = true;
+        inputMode = 'keyboard';
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') keysDown.left = false;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') keysDown.right = false;
+    });
+
+    window.addEventListener('resize', () => {
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      updateCameraFraming();
+    });
+
+    // =========================================================================
+    // 8. FLOATING +1 POPUP PROJECTED FROM 3D NEST TO SCREEN
+    // =========================================================================
+    const projVec = new THREE.Vector3();
+
+    function spawnCatchPopup(worldX, worldY) {
+      projVec.set(worldX, worldY + 0.55, EGG_Z + 0.35);
+      projVec.project(camera);
+      const sx = (projVec.x * 0.5 + 0.5) * window.innerWidth;
+      const sy = (-projVec.y * 0.5 + 0.5) * window.innerHeight;
+
+      const el = document.createElement('div');
+      el.className = 'catch-popup';
+      el.textContent = '+1';
+      el.style.left = `${sx}px`;
+      el.style.top = `${sy}px`;
+      popupsLayer.appendChild(el);
+      setTimeout(() => el.remove(), 700);
+    }
+
+    // =========================================================================
+    // 9. MECHANICAL HEN AI & SUB-STEPPED PINBOARD PHYSICS ENGINE
+    // =========================================================================
+    function spawnEgg(x, inheritVx) {
+      const xmasKind = XMAS_ITEM_KINDS[totalEggsLaid % XMAS_ITEM_KINDS.length];
+      const visualKind = currentTheme === 'xmas' ? xmasKind : 'egg';
+      const mesh = acquireItemMesh(visualKind);
+      const egg = {
+        x,
+        y: HEN_DROP_Y,
+        vx: inheritVx * 0.20 + (Math.random() - 0.5) * 0.45,
+        vy: -0.95,
+        angle: (Math.random() - 0.5) * 0.25,
+        omega: (Math.random() - 0.5) * 1.6,
+        wobblePhase: Math.random() * Math.PI * 2,
+        state: 'falling', // 'falling' | 'caught' | 'missed'
+        xmasKind,
+        visualKind,
+        drainTimer: 0,
+        lastSfxTime: 0,
+        mesh
+      };
+      mesh.position.set(egg.x, egg.y, EGG_Z);
+      activeEggs.push(egg);
+      totalEggsLaid++;
+    }
+
+    function computeNextLayInterval(secRemaining) {
+      // Escalating cadence across 60s targeting ~60 eggs total:
+      // 60..40s -> ~1.35s | 40..20s -> ~1.02s | 20..0s -> Frenzy 0.80s down to 0.48s + bursts!
+      if (burstRemaining > 0) {
+        burstRemaining--;
+        return 0.36 + Math.random() * 0.10;
+      }
+      if (secRemaining > 40) {
+        return 1.24 + Math.random() * 0.26;
+      }
+      if (secRemaining > 20) {
+        if (Math.random() < 0.14) burstRemaining = 1;
+        return 0.90 + Math.random() * 0.24;
+      }
+      // Final 20s Frenzy!
+      const frenzyProgress = 1 - Math.max(0, secRemaining) / 20; // 0 -> 1
+      if (Math.random() < 0.24 + frenzyProgress * 0.18) {
+        burstRemaining = 1;
+      }
+      const base = THREE.MathUtils.lerp(0.80, 0.48, frenzyProgress);
+      return base + (Math.random() - 0.5) * 0.14;
+    }
+
+    function updateHenDirector(dt, elapsedSec) {
+      if (gameState === 'ATTRACT') {
+        // Gentle idle attract patrol
+        henX = Math.sin(elapsedSec * 0.75) * 2.8;
+        henVel = Math.cos(elapsedSec * 0.75) * 2.1;
+        squatAnim = Math.max(0, squatAnim - dt * 4);
+      } else if (gameState === 'PLAYING') {
+        const urgency = 1 - Math.max(0, timeLeft) / ROUND_DURATION; // 0 -> 1
+        const targetSpeed = THREE.MathUtils.lerp(3.4, 6.6, urgency * urgency * 0.65 + urgency * 0.35);
+
+        layTimer -= dt;
+
+        // Pre-drop squat/sleigh-jingle tell 0.17s before release
+        if (layTimer <= 0.17 && !hasCluckedThisEgg) {
+          hasCluckedThisEgg = true;
+          squatAnim = 1.0;
+          if (currentTheme === 'xmas') audio.playSleighJingle();
+          else audio.playHenCluck();
+        }
+
+        // Slow carriage slightly during squat tell so player can read the drop spot
+        const squatSlowdown = layTimer <= 0.17 ? 0.52 : 1.0;
+        const desiredVel = henDir * targetSpeed * squatSlowdown;
+        henVel = THREE.MathUtils.lerp(henVel, desiredVel, Math.min(1, dt * 11));
+        henX += henVel * dt;
+
+        if (henX >= HEN_LIMIT_X) {
+          henX = HEN_LIMIT_X;
+          henDir = -1;
+        } else if (henX <= -HEN_LIMIT_X) {
+          henX = -HEN_LIMIT_X;
+          henDir = 1;
+        }
+
+        if (layTimer <= 0) {
+          spawnEgg(henX, henVel);
+          hasCluckedThisEgg = false;
+          layTimer = computeNextLayInterval(timeLeft);
+
+          // Occasional playful mechanical fake-out reversal after laying
+          const reverseChance = timeLeft < 20 ? 0.42 : 0.28;
+          if (Math.abs(henX) < HEN_LIMIT_X - 0.8 && Math.random() < reverseChance) {
+            henDir *= -1;
+          }
+        }
+
+        squatAnim = Math.max(0, squatAnim - dt * 4.8);
+      } else {
+        // GRACE or ROUND_OVER: Hen stops laying and glides calmly to center rest
+        henVel = THREE.MathUtils.lerp(henVel, THREE.MathUtils.clamp(-henX * 2.2, -3.5, 3.5), Math.min(1, dt * 6));
+        henX += henVel * dt;
+        squatAnim = Math.max(0, squatAnim - dt * 5);
+      }
+
+      // Apply 3D visual transforms to Hen, Santa Sleigh & Top Belt Pulleys
+      henVisual.root.position.x = henX;
+      santaVisual.root.position.x = henX;
+
+      const squatOffset = Math.sin(squatAnim * Math.PI) * 0.16;
+      henVisual.bodyGroup.position.y = -squatOffset;
+      henVisual.bodyGroup.scale.set(1 + squatOffset * 0.35, 1 - squatOffset * 0.38, 1 + squatOffset * 0.2);
+      henVisual.bodyGroup.rotation.z = THREE.MathUtils.clamp(-henVel * 0.025, -0.14, 0.14);
+
+      const wingFlare = Math.sin(squatAnim * Math.PI) * 0.65;
+      henVisual.leftWingPivot.rotation.z = -wingFlare;
+      henVisual.rightWingPivot.rotation.z = wingFlare;
+      henVisual.headGroup.rotation.x = -Math.sin(squatAnim * Math.PI) * 0.28;
+
+      // Santa Sleigh cheerful dip & mitten wave before tossing a gift/bell
+      const waveFlare = Math.sin(squatAnim * Math.PI) * 0.85;
+      santaVisual.bodyGroup.position.y = -squatOffset * 0.75;
+      santaVisual.bodyGroup.rotation.z = THREE.MathUtils.clamp(-henVel * 0.022, -0.12, 0.12);
+      santaVisual.bodyGroup.rotation.x = Math.sin(squatAnim * Math.PI) * 0.14;
+      santaVisual.leftArmPivot.rotation.z = -waveFlare;
+      santaVisual.rightArmPivot.rotation.z = waveFlare;
+      santaVisual.headGroup.rotation.z = Math.sin(elapsedSec * 2.4) * 0.06;
+
+      henPulleys.forEach((p) => {
+        p.rotation.z -= (henVel * dt) / 0.24;
+      });
+    }
+
+    function collideCircleWithSegment(egg, ax, ay, bx, by, segRadius, restitution, surfaceVx = 0) {
+      const abx = bx - ax;
+      const aby = by - ay;
+      const abLenSq = abx * abx + aby * aby;
+      let t = abLenSq > 1e-6 ? ((egg.x - ax) * abx + (egg.y - ay) * aby) / abLenSq : 0;
+      t = Math.max(0, Math.min(1, t));
+
+      const cx = ax + t * abx;
+      const cy = ay + t * aby;
+      const dx = egg.x - cx;
+      const dy = egg.y - cy;
+      const distSq = dx * dx + dy * dy;
+      const minDist = EGG_RADIUS + segRadius;
+
+      if (distSq < minDist * minDist && distSq > 1e-9) {
+        const dist = Math.sqrt(distSq);
+        const nx = dx / dist;
+        const ny = dy / dist;
+
+        egg.x = cx + nx * minDist;
+        egg.y = cy + ny * minDist;
+
+        const rvx = egg.vx - surfaceVx;
+        const rvy = egg.vy;
+        const vn = rvx * nx + rvy * ny;
+        if (vn < 0) {
+          egg.vx -= (1 + restitution) * vn * nx;
+          egg.vy -= (1 + restitution) * vn * ny;
+          egg.omega += (rvx * ny - rvy * nx) * 0.45;
+          return -vn;
+        }
+      }
+      return 0;
+    }
+
+    function playPinBounceSfx(item, impactSpeed, rowNorm) {
+      if (currentTheme === 'xmas') {
+        if (item.xmasKind === 'bell') audio.playBellTing(impactSpeed, rowNorm);
+        else audio.playPresentTock(impactSpeed, rowNorm);
+      } else {
+        audio.playNailTick(impactSpeed, rowNorm);
+      }
+    }
+
+    function stepPhysics(dt, nowMs) {
+      const subDt = dt / SUBSTEPS;
+
+      for (let step = 0; step < SUBSTEPS; step++) {
+        // 1. Nest Mechanical Cable Inertia Integration
+        let desiredVel = 0;
+        if (gameState === 'PLAYING' || gameState === 'GRACE' || gameState === 'ATTRACT') {
+          if (inputMode === 'pointer') {
+            const err = pointerTargetX - nestX;
+            desiredVel = THREE.MathUtils.clamp(err * 19.5, -NEST_MAX_SPEED, NEST_MAX_SPEED);
+          } else {
+            const dir = (keysDown.right ? 1 : 0) - (keysDown.left ? 1 : 0);
+            desiredVel = dir * NEST_MAX_SPEED;
+          }
+        }
+
+        const maxDelta = (Math.abs(desiredVel) > 0.05 ? NEST_ACCEL : NEST_BRAKE) * subDt;
+        const diff = desiredVel - nestVel;
+        if (Math.abs(diff) <= maxDelta) nestVel = desiredVel;
+        else nestVel += Math.sign(diff) * maxDelta;
+
+        nestX += nestVel * subDt;
+        if (nestX < -NEST_LIMIT_X) {
+          nestX = -NEST_LIMIT_X;
+          if (nestVel < 0) nestVel = 0;
+        } else if (nestX > NEST_LIMIT_X) {
+          nestX = NEST_LIMIT_X;
+          if (nestVel > 0) nestVel = 0;
+        }
+
+        // Nest spring harmonic bounce
+        const springForce = -210 * nestSpringY - 20 * nestSpringVel;
+        nestSpringVel += springForce * subDt;
+        nestSpringY += nestSpringVel * subDt;
+
+        const curNestY = NEST_BASE_Y + nestSpringY;
+
+        // 2. Step Falling Eggs
+        for (let i = 0; i < activeEggs.length; i++) {
+          const egg = activeEggs[i];
+          if (egg.state !== 'falling') continue;
+
+          egg.vy += GRAVITY * subDt;
+          egg.vx *= 1 - 0.10 * subDt;
+          egg.vy *= 1 - 0.06 * subDt;
+
+          egg.x += egg.vx * subDt;
+          egg.y += egg.vy * subDt;
+          egg.angle -= egg.omega * subDt;
+          egg.wobblePhase += (1.8 + Math.abs(egg.omega) * 0.45) * subDt;
+
+          // 2A. Outer Cabinet Side Walls
+          if (egg.x - EGG_RADIUS < -FIELD_HALF_W) {
+            egg.x = -FIELD_HALF_W + EGG_RADIUS;
+            if (egg.vx < 0) {
+              const imp = -egg.vx;
+              egg.vx = -egg.vx * 0.46;
+              if (imp > 1.2 && nowMs - egg.lastSfxTime > 48) {
+                playPinBounceSfx(egg, imp * 0.8, 0.5);
+                egg.lastSfxTime = nowMs;
+              }
+            }
+          } else if (egg.x + EGG_RADIUS > FIELD_HALF_W) {
+            egg.x = FIELD_HALF_W - EGG_RADIUS;
+            if (egg.vx > 0) {
+              const imp = egg.vx;
+              egg.vx = -egg.vx * 0.46;
+              if (imp > 1.2 && nowMs - egg.lastSfxTime > 48) {
+                playPinBounceSfx(egg, imp * 0.8, 0.5);
+                egg.lastSfxTime = nowMs;
+              }
+            }
+          }
+
+          // 2B. Side-Wall Triangular Deflectors
+          for (let d = 0; d < deflectors.length; d++) {
+            const seg = deflectors[d];
+            if (Math.abs(egg.y - seg.ay) > 1.0) continue;
+            const imp = collideCircleWithSegment(egg, seg.ax, seg.ay, seg.bx, seg.by, seg.r, 0.48, 0);
+            if (imp > 1.1 && nowMs - egg.lastSfxTime > 48) {
+              playPinBounceSfx(egg, imp, 0.5);
+              egg.lastSfxTime = nowMs;
+            }
+          }
+
+          // 2C. Brass Nails Collision
+          for (let n = 0; n < nails.length; n++) {
+            const nail = nails[n];
+            const dy = egg.y - nail.y;
+            if (dy > 0.45 || dy < -0.45) continue;
+            const dx = egg.x - nail.x;
+            if (dx > 0.45 || dx < -0.45) continue;
+
+            const distSq = dx * dx + dy * dy;
+            const minDist = EGG_RADIUS + nail.r;
+            if (distSq < minDist * minDist && distSq > 1e-9) {
+              const dist = Math.sqrt(distSq);
+              let nx = dx / dist;
+              let ny = dy / dist;
+
+              egg.x = nail.x + nx * minDist;
+              egg.y = nail.y + ny * minDist;
+
+              // Oblong egg subtle normal perturbation + anti-stall apex nudge
+              const oblongTilt = Math.sin(egg.angle * 2) * 0.055;
+              nx += oblongTilt;
+              const invLen = 1 / Math.hypot(nx, ny);
+              nx *= invLen;
+              ny *= invLen;
+
+              const vn = egg.vx * nx + egg.vy * ny;
+              if (vn < 0) {
+                const restitution = 0.46;
+                egg.vx -= (1 + restitution) * vn * nx;
+                egg.vy -= (1 + restitution) * vn * ny;
+
+                // Anti-stall: never allow dead-vertical balancing on top of a brass pin
+                if (ny > 0.97 && Math.abs(egg.vx) < 0.55) {
+                  const kickDir = Math.sin(egg.angle + egg.wobblePhase) >= 0 ? 1 : -1;
+                  egg.vx += kickDir * (0.68 + Math.random() * 0.35);
+                }
+
+                // Spin coupling
+                const vt = -egg.vx * ny + egg.vy * nx;
+                egg.omega = THREE.MathUtils.clamp(egg.omega * 0.6 + vt * 1.65, -14, 14);
+
+                const impactSpeed = -vn;
+                if (impactSpeed > 0.75 && nowMs - egg.lastSfxTime > 44) {
+                  playPinBounceSfx(egg, impactSpeed, nail.rowNorm);
+                  egg.lastSfxTime = nowMs;
+                }
+              }
+            }
+          }
+
+          // 2D. Woven Straw Nest Physical Rims, Side Walls & Optical Drop-Chute
+          if (egg.y < curNestY + 0.82 && egg.y > curNestY - 1.02) {
+            // Left & Right circular straw rims
+            [-1, 1].forEach((side) => {
+              const rx = nestX + side * NEST_RIM_OFFSET_X;
+              const ry = curNestY + NEST_RIM_OFFSET_Y;
+              const dx = egg.x - rx;
+              const dy = egg.y - ry;
+              const distSq = dx * dx + dy * dy;
+              const minDist = EGG_RADIUS + NEST_RIM_RADIUS;
+              if (distSq < minDist * minDist && distSq > 1e-9) {
+                const dist = Math.sqrt(distSq);
+                const nx = dx / dist;
+                const ny = dy / dist;
+                egg.x = rx + nx * minDist;
+                egg.y = ry + ny * minDist;
+
+                const rvx = egg.vx - nestVel;
+                const rvy = egg.vy - nestSpringVel;
+                const vn = rvx * nx + rvy * ny;
+                if (vn < 0) {
+                  // Softer straw damping on inner slope so inner-lip hits funnel naturally inward!
+                  const isInnerHit = side * nx < 0;
+                  const rimRest = isInnerHit ? 0.24 : 0.44;
+                  egg.vx -= (1 + rimRest) * vn * nx;
+                  egg.vy -= (1 + rimRest) * vn * ny;
+                  egg.vx += nestVel * 0.16;
+                  egg.omega += (rvx * ny - rvy * nx) * 0.8;
+
+                  if (-vn > 1.1 && nowMs - egg.lastSfxTime > 55) {
+                    audio.playRimBonk(-vn);
+                    egg.lastSfxTime = nowMs;
+                  }
+                }
+              }
+            });
+
+            // Left & Right outer tapered basket walls (prevent sideways clipping)
+            collideCircleWithSegment(
+              egg,
+              nestX - NEST_RIM_OFFSET_X,
+              curNestY + NEST_RIM_OFFSET_Y,
+              nestX - 0.76,
+              curNestY - 0.68,
+              0.05,
+              0.30,
+              nestVel
+            );
+            collideCircleWithSegment(
+              egg,
+              nestX + NEST_RIM_OFFSET_X,
+              curNestY + NEST_RIM_OFFSET_Y,
+              nestX + 0.76,
+              curNestY - 0.68,
+              0.05,
+              0.30,
+              nestVel
+            );
+
+            // Optical Drop-Chute Catch Sensor inside the woven bowl!
+            if (
+              (gameState === 'PLAYING' || gameState === 'GRACE') &&
+              Math.abs(egg.x - nestX) < NEST_RIM_OFFSET_X - 0.14 &&
+              egg.y <= curNestY - 0.03 &&
+              egg.y >= curNestY - 0.68
+            ) {
+              egg.state = 'caught';
+              egg.drainTimer = 0.18;
+              score++;
+              scoreDisplay.setValue(score);
+              if (score > bestScores[currentTheme]) {
+                bestScores[currentTheme] = score;
+                highScore = score;
+                newRecordThisRound = true;
+                highDisplay.setValue(highScore);
+                saveBestScore(currentTheme, highScore);
+              }
+              nestSpringVel = -3.6;
+              nestSensorGlow = 1.0;
+              audio.playCatch(currentTheme === 'xmas');
+              spawnCatchPopup(nestX, curNestY);
+              continue;
+            }
+          }
+
+          // 2E. Bottom Missed-Egg Return Trough
+          if (egg.y - EGG_RADIUS <= TROUGH_Y) {
+            egg.y = TROUGH_Y + EGG_RADIUS;
+            egg.state = 'missed';
+            egg.drainTimer = 0.30;
+            egg.vy = Math.abs(egg.vy) * 0.18;
+            egg.vx = (0 - egg.x) * 1.35;
+            audio.playMissTrough();
+          }
+        }
+
+        // 3. Egg-on-Egg Mid-Air Shell Collisions
+        for (let i = 0; i < activeEggs.length; i++) {
+          const a = activeEggs[i];
+          if (a.state !== 'falling') continue;
+          for (let j = i + 1; j < activeEggs.length; j++) {
+            const b = activeEggs[j];
+            if (b.state !== 'falling') continue;
+
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const minDist = EGG_RADIUS * 2;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < minDist * minDist && distSq > 1e-9) {
+              const dist = Math.sqrt(distSq);
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const overlap = 0.5 * (minDist - dist);
+
+              a.x -= nx * overlap;
+              a.y -= ny * overlap;
+              b.x += nx * overlap;
+              b.y += ny * overlap;
+
+              const rvx = b.vx - a.vx;
+              const rvy = b.vy - a.vy;
+              const vn = rvx * nx + rvy * ny;
+              if (vn < 0) {
+                const e = 0.62;
+                const imp = -((1 + e) * vn) * 0.5;
+                a.vx -= imp * nx;
+                a.vy -= imp * ny;
+                b.vx += imp * nx;
+                b.vy += imp * ny;
+
+                a.omega -= imp * 1.1;
+                b.omega += imp * 1.1;
+
+                if (-vn > 1.3 && nowMs - a.lastSfxTime > 55 && nowMs - b.lastSfxTime > 55) {
+                  audio.playEggClack(-vn);
+                  a.lastSfxTime = nowMs;
+                  b.lastSfxTime = nowMs;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Update Draining / Missed Eggs & Sync 3D Transforms
+      for (let i = activeEggs.length - 1; i >= 0; i--) {
+        const egg = activeEggs[i];
+        if (egg.state === 'caught') {
+          egg.drainTimer -= dt;
+          const p = Math.max(0, egg.drainTimer / 0.18);
+          egg.x = THREE.MathUtils.lerp(nestX, egg.x, p);
+          egg.y = NEST_BASE_Y + nestSpringY - 0.10 - (1 - p) * 0.42;
+          egg.mesh.scale.setScalar(0.45 + 0.55 * p);
+          if (egg.drainTimer <= 0) {
+            releaseItemMesh(egg.mesh);
+            activeEggs.splice(i, 1);
+            continue;
+          }
+        } else if (egg.state === 'missed') {
+          egg.drainTimer -= dt;
+          egg.x += egg.vx * dt;
+          egg.angle -= egg.vx * 2.2 * dt;
+          const p = Math.max(0, egg.drainTimer / 0.30);
+          egg.mesh.scale.setScalar(0.5 + 0.5 * p);
+          if (egg.drainTimer <= 0) {
+            releaseItemMesh(egg.mesh);
+            activeEggs.splice(i, 1);
+            continue;
+          }
+        }
+
+        egg.mesh.position.set(egg.x, egg.y, EGG_Z);
+        egg.mesh.rotation.set(
+          Math.sin(egg.wobblePhase) * 0.22,
+          Math.cos(egg.wobblePhase * 0.7) * 0.18,
+          egg.angle
+        );
+      }
+
+      // 5. Sync Nest & 3D Rotary Spinner Dial Transforms
+      nestVisual.carriage.position.x = nestX;
+      nestVisual.basketGroup.position.y = nestSpringY;
+      nestVisual.basketGroup.rotation.z = THREE.MathUtils.clamp(-nestVel * 0.008, -0.10, 0.10);
+      nestVisual.springMesh.scale.y = Math.max(0.55, 1 + nestSpringY * 1.4);
+      nestVisual.springMesh.position.y = -0.62 + nestSpringY * 0.5;
+
+      nestSensorGlow = Math.max(0, nestSensorGlow - dt * 4.5);
+      nestVisual.chuteMat.emissiveIntensity = nestSensorGlow * 1.1;
+
+      // Turn 3D Arcade Steering Wheel on Control Deck proportional to Nest position
+      steeringWheelRotor.rotation.z = -(nestX / NEST_LIMIT_X) * 1.55;
+    }
+
+    // =========================================================================
+    // 10. MAIN 60FPS ANIMATION LOOP
+    // =========================================================================
+    let prevTime = performance.now();
+    let graceClearDelay = 0;
+
+    function animate(nowMs) {
+      requestAnimationFrame(animate);
+
+      const rawDt = (nowMs - prevTime) / 1000;
+      prevTime = nowMs;
+      const dt = Math.min(0.05, Math.max(0.0001, rawDt));
+      const elapsedSec = nowMs * 0.001;
+
+      // --- Round Countdown & Grace-Finish Logic ---
+      if (gameState === 'PLAYING') {
+        timeLeft -= dt;
+        const wholeSec = Math.max(0, Math.ceil(timeLeft));
+        if (wholeSec !== lastWholeSecond) {
+          lastWholeSecond = wholeSec;
+          if (wholeSec > 0 && wholeSec <= 10) {
+            audio.playCountdownTick(wholeSec <= 3);
+          }
+        }
+
+        const urgentBlink = timeLeft <= 10 && timeLeft > 0 && Math.floor(timeLeft * 6) % 2 === 1 && timeLeft < 3;
+        timeDisplay.setValue(Math.max(0, Math.ceil(timeLeft)), false, urgentBlink);
+
+        if (timeLeft <= 0) {
+          timeLeft = 0;
+          timeDisplay.setValue(0, true, false);
+          audio.playBuzzer();
+
+          const fallingCount = activeEggs.filter((e) => e.state === 'falling').length;
+          if (fallingCount > 0) {
+            gameState = 'GRACE';
+            graceClearDelay = 0.42;
+          } else {
+            finishRound();
+          }
+        }
+      } else if (gameState === 'GRACE') {
+        // Blink 00 on TIME LED while remaining in-flight eggs trickle down
+        const blinkOff = Math.floor(elapsedSec * 5) % 2 === 1;
+        timeDisplay.setValue(0, false, blinkOff);
+
+        const stillFalling = activeEggs.some((e) => e.state === 'falling');
+        if (!stillFalling) {
+          graceClearDelay -= dt;
+          if (graceClearDelay <= 0) {
+            timeDisplay.setValue(0, true, false);
+            finishRound();
+          }
+        }
+      } else if (gameState === 'ROUND_OVER') {
+        if (recordBlinkTimer > 0) {
+          recordBlinkTimer = Math.max(0, recordBlinkTimer - dt);
+          const blinkOff = recordBlinkTimer > 0 && Math.floor(elapsedSec * 6) % 2 === 1;
+          highDisplay.setValue(highScore, false, blinkOff);
+        }
+      } else if (gameState === 'ATTRACT') {
+        timeDisplay.setValue(60);
+        scoreDisplay.setValue(0);
+      }
+
+      // --- Hen AI, Physics & Motor Audio ---
+      updateHenDirector(dt, elapsedSec);
+      stepPhysics(dt, nowMs);
+
+      const isActiveRound = gameState === 'PLAYING' || gameState === 'GRACE';
+      const motorSpeedNorm = (Math.abs(henVel) / 6.5) * 0.5 + (Math.abs(nestVel) / NEST_MAX_SPEED) * 0.5;
+      audio.updateMotor(isActiveRound, motorSpeedNorm);
+
+      // --- Marquee Bulbs (Calm gentle breathing in Christmas mode) & Start Button Pulse ---
+      const isXmasMode = currentTheme === 'xmas';
+      const bulbSpeed = isXmasMode ? 2.4 : gameState === 'PLAYING' && timeLeft <= 20 ? 11.0 : 4.2;
+      for (let i = 0; i < marqueeBulbs.length; i++) {
+        const b = marqueeBulbs[i];
+        const wave = 0.5 + 0.5 * Math.sin(elapsedSec * bulbSpeed - b.idx * 0.75);
+        b.mat.emissiveIntensity = isXmasMode ? 0.35 + wave * 0.65 : 0.25 + wave * 1.15;
+      }
+
+      if (gameState === 'ATTRACT' || gameState === 'ROUND_OVER') {
+        startButtonMat.emissiveIntensity = 0.45 + 0.65 * (0.5 + 0.5 * Math.sin(elapsedSec * 5.2));
+      } else {
+        startButtonMat.emissiveIntensity = 0.18;
+      }
+
+      if (startButtonDepress > 0) {
+        startButtonDepress = Math.max(0, startButtonDepress - dt * 6.5);
+        startButtonCap.position.y = 0.69 - Math.sin(startButtonDepress * Math.PI) * 0.10;
+      }
+
+      // --- Smooth 3D Camera Depth Parallax ---
+      const nestParallax = (nestX / NEST_LIMIT_X) * 0.45;
+      const desiredCamX = camTargetOffsetX * 0.65 + nestParallax * 0.5;
+      const desiredCamY = 0.7 + camTargetOffsetY;
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, desiredCamX, Math.min(1, dt * 5.5));
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, desiredCamY, Math.min(1, dt * 5.5));
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, baseCamZ, Math.min(1, dt * 8.0));
+      camera.lookAt(0, 0.50, 0.45);
+
+      renderer.render(scene, camera);
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
