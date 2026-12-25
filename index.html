@@ -2,7 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f4d2a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Santa's Drop" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
   <title>EGG CATCHER — 3D Electromechanical Arcade Machine</title>
   <style>
     :root {
@@ -70,6 +78,111 @@
       20%  { opacity: 1; transform: translate(-50%, -60%) scale(1.18); }
       100% { opacity: 0; transform: translate(-50%, -165%) scale(0.95); }
     }
+
+    /* Optional "Save as App" PWA Install Pill */
+    #install-banner {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      right: max(12px, env(safe-area-inset-right));
+      z-index: 20;
+      display: none;
+      align-items: center;
+      border: 2px solid var(--carnival-gold);
+      border-radius: 999px;
+      background: linear-gradient(180deg, var(--carnival-red) 0%, var(--carnival-red-dark) 100%);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 246, 220, 0.28);
+      overflow: hidden;
+      touch-action: manipulation;
+    }
+
+    #install-banner.visible {
+      display: inline-flex;
+    }
+
+    #install-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px 8px 13px;
+      border: 0;
+      background: transparent;
+      color: var(--carnival-cream);
+      font: 800 13px/1 'Trebuchet MS', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      letter-spacing: 0.35px;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    #install-btn:hover {
+      background: rgba(255, 223, 115, 0.14);
+    }
+
+    #install-btn:active {
+      background: rgba(0, 0, 0, 0.18);
+    }
+
+    #install-dismiss-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 10px 8px 7px;
+      border: 0;
+      border-left: 1px solid rgba(255, 223, 115, 0.35);
+      background: transparent;
+      color: rgba(255, 246, 220, 0.82);
+      font: 700 14px/1 system-ui, sans-serif;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    #install-dismiss-btn:hover {
+      color: #ffffff;
+      background: rgba(0, 0, 0, 0.18);
+    }
+
+    #ios-install-hint {
+      position: fixed;
+      top: calc(max(12px, env(safe-area-inset-top)) + 44px);
+      right: max(12px, env(safe-area-inset-right));
+      z-index: 21;
+      display: none;
+      max-width: 260px;
+      padding: 12px 14px;
+      border: 1.5px solid var(--carnival-gold);
+      border-radius: 12px;
+      background: rgba(20, 11, 9, 0.95);
+      color: var(--carnival-cream);
+      font-size: 12.5px;
+      line-height: 1.45;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+      touch-action: manipulation;
+    }
+
+    #ios-install-hint.visible {
+      display: block;
+    }
+
+    #ios-install-hint-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+      color: var(--carnival-gold);
+      font-weight: 800;
+      font-size: 13px;
+    }
+
+    #ios-hint-close {
+      border: 0;
+      background: transparent;
+      color: var(--carnival-cream);
+      font-size: 16px;
+      line-height: 1;
+      padding: 2px 4px;
+      cursor: pointer;
+    }
   </style>
 
   <script type="importmap">
@@ -83,6 +196,26 @@
 <body>
   <div id="canvas-container"></div>
   <div id="popups-layer"></div>
+
+  <div id="install-banner" role="region" aria-label="Install app">
+    <button id="install-btn" type="button" aria-label="Save Egg Catcher as an app">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3v12"></path>
+        <path d="m7 10 5 5 5-5"></path>
+        <path d="M5 20h14"></path>
+      </svg>
+      <span>Save as App</span>
+    </button>
+    <button id="install-dismiss-btn" type="button" aria-label="Dismiss Save as App button" title="Hide for this session">&times;</button>
+  </div>
+
+  <div id="ios-install-hint" role="dialog" aria-label="Add to Home Screen instructions">
+    <div id="ios-install-hint-header">
+      <span>Install on iPhone / iPad</span>
+      <button id="ios-hint-close" type="button" aria-label="Close install instructions">&times;</button>
+    </div>
+    <div>Tap <strong>Share</strong> (square with ↑ arrow) in your browser toolbar, then choose <strong>Add to Home Screen</strong>.</div>
+  </div>
 
   <script type="module">
     import * as THREE from 'three';
@@ -3729,6 +3862,129 @@
     }
 
     requestAnimationFrame(animate);
+  </script>
+
+  <script>
+    (() => {
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js').catch((err) => {
+            console.warn('Service worker registration failed:', err);
+          });
+        });
+      }
+
+      const DISMISS_KEY = 'agy_egg_pwa_dismissed_v1';
+      const banner = document.getElementById('install-banner');
+      const installBtn = document.getElementById('install-btn');
+      const dismissBtn = document.getElementById('install-dismiss-btn');
+      const iosHint = document.getElementById('ios-install-hint');
+      const iosHintClose = document.getElementById('ios-hint-close');
+
+      let deferredPrompt = null;
+
+      const isStandalone = () =>
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.navigator.standalone === true;
+
+      const isIos =
+        /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+      const isDismissed = () => {
+        try {
+          return sessionStorage.getItem(DISMISS_KEY) === '1';
+        } catch (_) {
+          return false;
+        }
+      };
+
+      const setDismissed = () => {
+        try {
+          sessionStorage.setItem(DISMISS_KEY, '1');
+        } catch (_) {}
+      };
+
+      const showBanner = () => {
+        if (!isStandalone() && !isDismissed()) {
+          banner.classList.add('visible');
+        }
+      };
+
+      const hideBanner = () => {
+        banner.classList.remove('visible');
+        iosHint.classList.remove('visible');
+        if (
+          document.activeElement &&
+          (banner.contains(document.activeElement) || iosHint.contains(document.activeElement))
+        ) {
+          document.activeElement.blur();
+        }
+      };
+
+      // Keep button/popover pointer & keyboard interactions isolated from the 3D canvas controls
+      for (const el of [banner, iosHint]) {
+        for (const evt of ['pointerdown', 'pointermove', 'touchstart', 'mousedown', 'keydown', 'keyup']) {
+          el.addEventListener(evt, (e) => e.stopPropagation());
+        }
+      }
+
+      // Chrome / Edge / Android native install prompt
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        showBanner();
+      });
+
+      // iOS / iPadOS Safari fallback (no beforeinstallprompt API)
+      if (isIos && !isStandalone()) {
+        showBanner();
+      }
+
+      installBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (deferredPrompt) {
+          const promptEvent = deferredPrompt;
+          deferredPrompt = null;
+          try {
+            promptEvent.prompt();
+            await promptEvent.userChoice;
+          } finally {
+            if (!deferredPrompt) {
+              hideBanner();
+            }
+          }
+        } else if (isIos) {
+          iosHint.classList.toggle('visible');
+        }
+      });
+
+      dismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setDismissed();
+        hideBanner();
+      });
+
+      iosHintClose.addEventListener('click', (e) => {
+        e.stopPropagation();
+        iosHint.classList.remove('visible');
+      });
+
+      document.addEventListener('pointerdown', (e) => {
+        if (
+          iosHint.classList.contains('visible') &&
+          !iosHint.contains(e.target) &&
+          !banner.contains(e.target)
+        ) {
+          iosHint.classList.remove('visible');
+        }
+      });
+
+      window.addEventListener('appinstalled', () => {
+        deferredPrompt = null;
+        hideBanner();
+      });
+    })();
   </script>
 </body>
 </html>

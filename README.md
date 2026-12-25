@@ -15,6 +15,7 @@ A single-file 3D electromechanical carnival arcade machine built with **Three.js
 * **Per-Theme High Scores**: Saved automatically in `localStorage` and displayed directly on the cabinet's 7-segment red LED `HIGH SCORE` counter.
 * **Web Audio Arcade Tunes & SFX**: Synthesized entirely with Web Audio API—cheerful holiday *"Jingle Bells"* (Christmas Mode) and retro carnival barnyard rag (Farm Mode) that speed up in the final 20s frenzy, plus sleigh-bell shakes, bell *"tings"*, gift *"tocks"*, hen clucks, brass pin ticks, catch chimes, and countdown buzzer.
 * **Desktop & Mobile Ready**: Single standalone `index.html` with zero build step and full touch support in portrait or landscape.
+* **Optional Install as App (PWA)**: Play directly in the browser, or click **Save as App** to install on desktop or mobile with custom icons, full-screen standalone mode, and offline caching.
 
 ## Controls
 
