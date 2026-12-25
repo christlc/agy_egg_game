@@ -3914,11 +3914,17 @@
       const hideBanner = () => {
         banner.classList.remove('visible');
         iosHint.classList.remove('visible');
+        if (
+          document.activeElement &&
+          (banner.contains(document.activeElement) || iosHint.contains(document.activeElement))
+        ) {
+          document.activeElement.blur();
+        }
       };
 
-      // Keep button/popover pointer interactions isolated from the 3D canvas controls
+      // Keep button/popover pointer & keyboard interactions isolated from the 3D canvas controls
       for (const el of [banner, iosHint]) {
-        for (const evt of ['pointerdown', 'pointermove', 'touchstart', 'mousedown']) {
+        for (const evt of ['pointerdown', 'pointermove', 'touchstart', 'mousedown', 'keydown', 'keyup']) {
           el.addEventListener(evt, (e) => e.stopPropagation());
         }
       }
@@ -3938,14 +3944,15 @@
       installBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (deferredPrompt) {
-          deferredPrompt.prompt();
+          const promptEvent = deferredPrompt;
+          deferredPrompt = null;
           try {
-            const { outcome } = await deferredPrompt.userChoice;
-            if (outcome === 'accepted') {
+            promptEvent.prompt();
+            await promptEvent.userChoice;
+          } finally {
+            if (!deferredPrompt) {
               hideBanner();
             }
-          } finally {
-            deferredPrompt = null;
           }
         } else if (isIos) {
           iosHint.classList.toggle('visible');
